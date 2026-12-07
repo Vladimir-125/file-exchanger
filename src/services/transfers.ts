@@ -463,6 +463,8 @@ export function createTransferService({
             state.failure = new HttpError(500, 'internal', 'Internal server error');
           }
           state.finishing = undefined;
+          // the abandon clock restarts now, so a long encryption that failed can still be retried
+          state.lastActivity = now();
         },
       );
       return { status: 'processing' };

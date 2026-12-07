@@ -7,6 +7,7 @@ import { formatBytes } from './upload.js';
 
 const KEY_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const JOIN_TIMEOUT_MS = 5_000; // no answer from signaling: fall back to the stored lookup
+const REFUSE_CLOSE_MS = 5_000; // after refusing, how long the receiver lets the sender close first
 
 let app;
 let current = null; // key whose stored transfer the view shows
@@ -201,11 +202,14 @@ function receiveDirect(key, sig, iceServers) {
 
   let folderUsed = false;
   let refusalNote = '';
-  let uploadable = true; // whether the sender could upload the files instead (by the manifest's count and total)
+  let uploadable = true; // whether the sender could upload the files instead (by the manifest's count, total, largest)
   const tooBigToUpload = 'They are also too large to upload, so the sender has to split them into smaller transfers.';
   // Where to put the files: memory when they fit, else a folder the receiver picks, else a refusal.
-  const chooseSink = ({ count, total }) => {
-    uploadable = total <= app.config.maxTransferBytes && count <= app.config.maxFilesPerTransfer;
+  const chooseSink = ({ count, total, largest }) => {
+    uploadable =
+      total <= app.config.maxTransferBytes &&
+      count <= app.config.maxFilesPerTransfer &&
+      largest <= app.config.maxFileBytes;
     if (total <= MEMORY_LIMIT) return memorySink();
     const size = formatBytes(total);
     if (!window.showDirectoryPicker) {
@@ -257,7 +261,9 @@ function receiveDirect(key, sig, iceServers) {
     if (phase !== 'receiving' && phase !== 'connecting') return;
     phase = 'refused';
     unguard();
-    peer.close();
+    // closing at once can drop the refuse frame still queued on the channel; the sender closes the
+    // connection when it handles the refusal, this only covers a sender that never does
+    setTimeout(() => peer.close(), REFUSE_CLOSE_MS);
     $('direct-progress').hidden = true;
     setText('direct-note', refusalNote);
     setText('direct-status', uploadable ? 'Waiting for the sender to upload the files instead...' : '');

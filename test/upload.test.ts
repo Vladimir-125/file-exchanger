@@ -637,6 +637,29 @@ describe('background finishing', () => {
     assert.deepEqual(calls, ['claim K7PX3N', 'release K7PX3N']);
   });
 
+  it('a failed finish after a long encryption is not cleaned up before it can be retried', async () => {
+    let now = Date.now();
+    const t2 = await makeTestApp({ now: () => now, configEnv: { CHUNK_MB: '1' } });
+    try {
+      const j2 = await signIn(t2);
+      const c = await api(t2, j2.fetch).created({ files: [{ name: 'a', size: 10 }], password: 'secret' });
+      await uploadAll(api(t2), c, [randomBytes(10)]);
+      const blocker = path.join(dirOf(t2, c.transferId), `${c.files[0]!.fileId}.enc`);
+      fs.mkdirSync(blocker);
+      now += 2 * 3600_000; // the encryption ran past the abandon time (60 min), still within the TTL
+      await quietly(async () => {
+        await t2.deps.transfers.complete(c.transferId, c.uploadToken);
+        assert.equal((await settled(t2, c)).status, 'failed');
+      });
+      assert.equal(await t2.deps.transfers.cleanup(), 0, 'the failed upload waits for a retry');
+      fs.rmdirSync(blocker);
+      await t2.deps.transfers.complete(c.transferId, c.uploadToken);
+      assert.equal((await settled(t2, c)).status, 'ready');
+    } finally {
+      await t2.close();
+    }
+  });
+
   it('cleanup never removes a transfer that is processing', async () => {
     let now = Date.now();
     const t2 = await makeTestApp({ now: () => now, configEnv: { CHUNK_MB: '1' } });
