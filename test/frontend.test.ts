@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkLimits, isRetryable, planChunks, uploadTransfer, xhrPutChunk } from '../public/js/upload.js';
 import {
+  CHUNK_BYTES,
+  CREDIT_BYTES,
   decodeHeader,
   encodeHeader,
   folderSink,
@@ -14,6 +16,7 @@ import {
   receiveFiles,
   RefusedError,
   sendFiles,
+  WINDOW_BYTES,
 } from '../public/js/direct.js';
 import { safeDisplayName } from '../public/js/fileName.js';
 
@@ -432,11 +435,14 @@ test('peer file names are cleaned', async () => {
 });
 
 /** An in-memory directory handle: files map name -> bytes, committed on writable close. */
-function fakeDir(existing: string[] = []) {
+function fakeDir(existing: string[] = [], subdirs: string[] = []) {
   const files = new Map<string, Uint8Array>(existing.map((n) => [n, new Uint8Array()]));
+  const writes: number[] = []; // byte length of every write call
   return {
     files,
+    writes,
     async getFileHandle(name: string, opts?: { create?: boolean }) {
+      if (subdirs.includes(name)) throw Object.assign(new Error('is a directory'), { name: 'TypeMismatchError' });
       if (!files.has(name)) {
         if (!opts?.create) throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
         files.set(name, new Uint8Array());
@@ -445,8 +451,10 @@ function fakeDir(existing: string[] = []) {
         async createWritable() {
           const parts: number[] = [];
           return {
-            async write(d: ArrayBuffer) {
-              parts.push(...new Uint8Array(d));
+            async write(d: ArrayBuffer | Uint8Array) {
+              const bytes = d instanceof Uint8Array ? d : new Uint8Array(d);
+              writes.push(bytes.byteLength);
+              for (const b of bytes) parts.push(b);
             },
             async close() {
               files.set(name, new Uint8Array(parts));
@@ -476,6 +484,23 @@ test('folderSink never overwrites and removes a failed file', async () => {
   await w3.abort();
   assert.deepEqual([...dir.files.keys()].sort(), ['a (2).txt', 'a (3).txt', 'a.txt']);
   assert.deepEqual([...dir.files.get('a (2).txt')!], [1]);
+});
+
+test('folderSink treats a subfolder with the same name as taken', async () => {
+  const dir = fakeDir([], ['photos']);
+  const w = await folderSink(dir).open({ name: 'photos', size: 1, mime: '' });
+  await w.write(new Uint8Array([9]).buffer);
+  assert.deepEqual(await w.close(), { savedAs: 'photos (2)' });
+});
+
+test('folderSink batches small frames into larger writes', async () => {
+  const dir = fakeDir();
+  const w = await folderSink(dir).open({ name: 'b.bin', size: 0, mime: '' });
+  const data = new Uint8Array(40 * CHUNK_BYTES + 5).map((_, i) => i % 253);
+  for (let at = 0; at < data.length; at += CHUNK_BYTES) await w.write(data.slice(at, at + CHUNK_BYTES).buffer);
+  await w.close();
+  assert.ok(dir.writes.length <= 3, `${dir.writes.length} writes`);
+  assert.deepEqual(dir.files.get('b.bin'), data);
 });
 
 test('freeName numbers names without an extension', async () => {
@@ -537,6 +562,71 @@ test('a failing write is aborted even after end and the next header were handled
   await rejected;
   await wait(20);
   assert.deepEqual([...dir.files.keys()], [], 'the partial file was removed');
+});
+
+/** Wraps a channel pair to count binary bytes sent and bytes credited back; tracks the most in flight. */
+function meter(tx: { send(d: unknown): void }, rx: { send(d: unknown): void }) {
+  const m = { sent: 0, credited: 0, maxInFlight: 0, credits: 0 };
+  const txSend = tx.send;
+  tx.send = (d: unknown) => {
+    if (typeof d !== 'string') {
+      m.sent += (d as ArrayBuffer).byteLength;
+      m.maxInFlight = Math.max(m.maxInFlight, m.sent - m.credited);
+    }
+    txSend(d);
+  };
+  const rxSend = rx.send;
+  rx.send = (d: unknown) => {
+    if (typeof d === 'string' && JSON.parse(d).t === 'credit') {
+      m.credited += JSON.parse(d).bytes;
+      m.credits++;
+    }
+    rxSend(d);
+  };
+  return m;
+}
+
+test('the sender pauses when the receiver stops crediting, and resumes on credit', async () => {
+  const [tx, rx] = channelPair();
+  const m = meter(tx, rx);
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const inner = memorySink(Infinity);
+  const slow = {
+    async open(meta: { name: string; size: number; mime: string }) {
+      const w = await inner.open(meta);
+      return { ...w, write: async (d: ArrayBuffer) => (await gate, w.write(d)) };
+    },
+  };
+  const data = new Uint8Array(WINDOW_BYTES + 3 * CREDIT_BYTES + 12345).map((_, i) => (i * 7) % 251);
+  const got: { blob?: Blob }[] = [];
+  const done = receiveFiles(rx, { choose: async () => slow, onFile: (f: { blob?: Blob }) => got.push(f) });
+  const sending = sendFiles(tx, [new File([data], 'big.bin')]);
+  await wait(50);
+  const stalled = m.sent;
+  assert.ok(stalled >= WINDOW_BYTES, `sent ${stalled} before the window filled`);
+  assert.ok(stalled <= WINDOW_BYTES + CHUNK_BYTES, `sent ${stalled}, more than the window`);
+  await wait(30);
+  assert.equal(m.sent, stalled, 'nothing more is sent without credit');
+  open();
+  await sending;
+  await done;
+  assert.ok(m.credits > 0);
+  assert.ok(m.maxInFlight <= WINDOW_BYTES + CHUNK_BYTES, `max in flight ${m.maxInFlight}`);
+  assert.equal(m.sent, data.length);
+  assert.deepEqual(new Uint8Array(await got[0]!.blob!.arrayBuffer()), data);
+});
+
+test('a close while the sender waits for credit rejects', async () => {
+  const [tx, rx] = channelPair();
+  const listeners: (() => void)[] = [];
+  tx.addEventListener = (type: string, fn: () => void) => void (type === 'close' && listeners.push(fn));
+  const sink = { open: async () => ({ write: () => new Promise<void>(() => {}), close: async () => ({}), abort: async () => {} }) };
+  void receiveFiles(rx, { choose: async () => sink }).catch(() => {});
+  const sending = sendFiles(tx, [new File([new Uint8Array(WINDOW_BYTES + CREDIT_BYTES)], 'x')]);
+  await wait(50);
+  for (const fn of listeners) fn();
+  await assert.rejects(sending, /connection closed/);
 });
 
 test('public/index.html loads nothing from other origins', () => {

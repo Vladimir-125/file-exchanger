@@ -8,6 +8,9 @@
 //             reason is 'too_large' | 'declined' (the sender waits for this without a timeout)
 //   sender:   per file: header {t:'file', name, size, mime}, binary chunks (64 KB), {t:'end'}
 //             then {t:'done'}
+//   receiver: {t:'credit', bytes} each time its sink has written another CREDIT_BYTES (8 MiB);
+//             the sender stops sending while more than WINDOW_BYTES (32 MiB) it sent are not yet
+//             credited, so a receiver writing slower than the link never holds more than that
 //   receiver: {t:'ack'} once every file has arrived
 // The receiver cleans peer file names and fails on data before `ready` or beyond the manifest total.
 
@@ -17,6 +20,8 @@ export const MEMORY_LIMIT = 1024 ** 3; // the most a receiver keeps in memory wi
 export const CHUNK_BYTES = 64 * 1024;
 export const BUFFER_HIGH = 1024 * 1024; // pause sending above this, resume on bufferedamountlow
 const READ_BYTES = 16 * CHUNK_BYTES; // read the file in larger blocks than it is sent
+export const CREDIT_BYTES = 8 * 1024 * 1024; // the receiver credits the sender after writing this much
+export const WINDOW_BYTES = 32 * 1024 * 1024; // the most the sender keeps uncredited (sent, not yet written)
 
 export function encodeHeader({ name, size, mime }) {
   return JSON.stringify({ t: 'file', name, size, mime: mime || '' });
@@ -82,6 +87,9 @@ export async function sendFiles(channel, files, onProgress = () => {}, onAccepte
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = BUFFER_HIGH;
   let answer;
+  let credited = 0; // bytes the receiver says it has written
+  let creditWait = null; // { resolve, reject } while the send loop waits for credit
+  let isClosed = false;
   const answered = new Promise((resolve, reject) => {
     answer = { resolve, reject };
   });
@@ -91,10 +99,16 @@ export async function sendFiles(channel, files, onProgress = () => {}, onAccepte
       if (msg?.t === 'ready') answer.resolve();
       else if (msg?.t === 'refuse') answer.reject(new RefusedError(msg.reason === 'too_large' ? 'too_large' : 'declined'));
       else if (msg?.t === 'ack') resolve();
+      else if (msg?.t === 'credit' && Number.isSafeInteger(msg.bytes) && msg.bytes > 0) {
+        credited += msg.bytes;
+        creditWait?.resolve();
+      }
     };
     channel.addEventListener(
       'close',
       () => {
+        isClosed = true;
+        creditWait?.reject(closed());
         answer.reject(closed());
         reject(closed());
       },
@@ -115,6 +129,11 @@ export async function sendFiles(channel, files, onProgress = () => {}, onAccepte
     for (let offset = 0; offset < file.size; offset += READ_BYTES) {
       const block = await file.slice(offset, offset + READ_BYTES).arrayBuffer();
       for (let at = 0; at < block.byteLength; at += CHUNK_BYTES) {
+        while (sent - credited >= WINDOW_BYTES) {
+          if (isClosed) throw closed();
+          await new Promise((resolve, reject) => (creditWait = { resolve, reject }));
+          creditWait = null;
+        }
         if (channel.bufferedAmount > BUFFER_HIGH) await drained(channel);
         const piece = block.slice(at, at + CHUNK_BYTES);
         channel.send(piece);
@@ -166,7 +185,12 @@ export async function freeName(name, taken) {
   }
 }
 
-/** A sink that streams each file into a directory handle, never overwriting an existing file. */
+const WRITE_BYTES = 1024 * 1024; // folderSink gathers frames into writes of about this size
+
+/**
+ * A sink that streams each file into a directory handle, never overwriting an existing file or
+ * folder. Frames are gathered into ~1 MiB writes.
+ */
 export function folderSink(dir) {
   const exists = async (name) => {
     try {
@@ -174,6 +198,7 @@ export function folderSink(dir) {
       return true;
     } catch (err) {
       if (err?.name === 'NotFoundError') return false;
+      if (err?.name === 'TypeMismatchError') return true; // a folder with that name
       throw err;
     }
   };
@@ -182,13 +207,34 @@ export function folderSink(dir) {
       const savedAs = await freeName(meta.name, exists);
       const handle = await dir.getFileHandle(savedAs, { create: true });
       const writable = await handle.createWritable();
+      let pending = [];
+      let pendingBytes = 0;
+      const flush = async () => {
+        if (!pendingBytes) return;
+        const buf = new Uint8Array(pendingBytes);
+        let at = 0;
+        for (const part of pending) {
+          buf.set(part, at);
+          at += part.byteLength;
+        }
+        pending = [];
+        pendingBytes = 0;
+        await writable.write(buf);
+      };
       return {
-        write: (data) => writable.write(data),
+        async write(data) {
+          pending.push(new Uint8Array(data));
+          pendingBytes += data.byteLength;
+          if (pendingBytes >= WRITE_BYTES) await flush();
+        },
         async close() {
+          await flush();
           await writable.close();
           return { savedAs };
         },
         async abort() {
+          pending = [];
+          pendingBytes = 0;
           try {
             await writable.abort();
           } finally {
@@ -216,6 +262,8 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
     let sink = null; // set once `ready` was sent
     let total = 0;
     let received = 0;
+    let written = 0; // bytes the sink has written
+    let creditedTo = 0; // `written` when the last credit was sent
     let seenManifest = false;
     let current = null; // { meta, writer, bytes }
     let openWriter = null; // the writer open inside the chain: set when open resolves, cleared after close
@@ -265,6 +313,11 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           const data = e.data;
           enqueue(async () => {
             await cur.writer.write(data);
+            written += bytes;
+            if (written - creditedTo >= CREDIT_BYTES) {
+              channel.send(JSON.stringify({ t: 'credit', bytes: written - creditedTo }));
+              creditedTo = written;
+            }
             onProgress(Math.min(received, total), total);
           });
           return;
