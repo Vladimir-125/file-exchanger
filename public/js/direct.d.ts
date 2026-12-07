@@ -16,6 +16,10 @@ export type ChannelLike = {
 
 export const CHUNK_BYTES: number;
 export const BUFFER_HIGH: number;
+/** The receiver sends {t:'credit', bytes} each time its sink has written this many more bytes. */
+export const CREDIT_BYTES: number;
+/** The sender pauses while more than this many sent bytes are not yet credited. */
+export const WINDOW_BYTES: number;
 export function encodeHeader(meta: { name: string; size: number; mime?: string }): string;
 export function decodeHeader(buf: string | ArrayBuffer | ArrayBufferView): FileMeta;
 export type RefuseReason = 'too_large' | 'declined';
