@@ -3,36 +3,17 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { makeTestApp, postJson, signIn, type CookieJar, type TestApp } from './helpers.ts';
+import { completeReady, makeTestApp, postJson, quietly, signIn, type CookieJar, type Ready, type TestApp } from './helpers.ts';
 
 const MB = 2 ** 20;
 const raw = (b: Buffer) => b as unknown as BodyInit;
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
-type Ready = { key: string; url: string; expiresAt: number; protected: boolean; files: { fileId: string; name: string; size: number }[] };
 type Upload = { name: string; data: Buffer; mime?: string };
 
 const errCode = async (res: Response) => ((await res.json()) as any).error.code as string;
 const body = async (res: Response) => Buffer.from(await res.arrayBuffer());
 
 type UploadRef = { transferId: string; uploadToken: string };
-
-/** Completes, then polls status every 20 ms until it is not processing (protected uploads); expects ready. */
-async function completeReady(t: TestApp, c: UploadRef): Promise<Ready> {
-  const headers = { 'x-upload-token': c.uploadToken };
-  const done = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
-  assert.ok(done.status === 200 || done.status === 202, `complete: ${done.status} ${await done.clone().text()}`);
-  let s = (await done.json()) as any;
-  while (s.status === 'processing') {
-    await new Promise((r) => setTimeout(r, 20));
-    const res = await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers });
-    assert.equal(res.status, 200, await res.clone().text());
-    s = await res.json();
-  }
-  if (s.status === undefined) return s as Ready;
-  assert.equal(s.status, 'ready', JSON.stringify(s));
-  const { status: _status, ...ready } = s;
-  return ready as Ready;
-}
 
 /** Uploads files through the public API and completes the transfer. */
 async function share(t: TestApp, files: Upload[], opts: { password?: string; f?: Fetch } = {}) {
@@ -494,20 +475,25 @@ describe('complete() after a partial failure', () => {
       const blocker = path.join(t.deps.config.dataDir, 'files', c.transferId, c.files[1]!.fileId);
       fs.mkdirSync(blocker);
       const headers = { 'x-upload-token': c.uploadToken };
-      const failed = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
-      if (protectedTransfer) {
-        // encrypted in the background: the failure shows up in the status
-        assert.equal(failed.status, 202);
-        let s: any;
-        do {
-          await new Promise((r) => setTimeout(r, 20));
-          s = await (await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers })).json();
-        } while (s.status === 'processing');
-        assert.equal(s.status, 'failed');
-      } else {
-        assert.ok(failed.status >= 500, `first complete should fail, got ${failed.status}`);
-      }
-      await failed.arrayBuffer();
+      const logged = await quietly(async () => {
+        const failed = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
+        if (protectedTransfer) {
+          // encrypted in the background: the failure shows up in the status
+          assert.equal(failed.status, 202);
+          let s: any;
+          for (let i = 0; ; i++) {
+            assert.ok(i < 500, 'still processing');
+            await new Promise((r) => setTimeout(r, 20));
+            s = await (await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers })).json();
+            if (s.status !== 'processing') break;
+          }
+          assert.equal(s.status, 'failed');
+        } else {
+          assert.ok(failed.status >= 500, `first complete should fail, got ${failed.status}`);
+        }
+        await failed.arrayBuffer();
+      });
+      assert.equal(logged.length, 1, 'the unexpected failure is logged once');
       fs.rmdirSync(blocker);
 
       const ready = await completeReady(t, c);

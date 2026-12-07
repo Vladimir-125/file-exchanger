@@ -10,7 +10,7 @@ import { sessions, transfers, users } from '../src/db/schema.ts';
 import { HttpError } from '../src/errors.ts';
 import { decryptStream, deriveFileKey } from '../src/lib/crypto.ts';
 import { createTransferService, type Signaling, type TransferService, type TransferStatus } from '../src/services/transfers.ts';
-import { makeTestApp, postJson, signIn, type TestApp } from './helpers.ts';
+import { completeReady, makeTestApp, postJson, quietly, signIn, type TestApp } from './helpers.ts';
 
 const MB = 2 ** 20;
 const KEY_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/;
@@ -451,19 +451,6 @@ describe('expiry and cleanup', () => {
   });
 });
 
-/** Completes, then polls status every 20 ms until it is no longer processing; expects ready. */
-async function completeReady(t: TestApp, c: Created): Promise<Ready> {
-  const res = await api(t).complete(c);
-  assert.ok(res.status === 200 || res.status === 202, `complete: ${res.status} ${await res.clone().text()}`);
-  const first = (await res.json()) as any;
-  if (res.status === 200) return first as Ready;
-  const s = await settled(t, c);
-  assert.equal(s.status, 'ready', JSON.stringify(s));
-  const { status: _status, ...ready } = s;
-  return ready as Ready;
-}
-
-type Ready = { key: string; url: string; expiresAt: number; protected: boolean; files: { fileId: string; name: string; size: number }[] };
 const statusOf = (t: TestApp, c: Created, token = c.uploadToken) =>
   fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers: { 'x-upload-token': token } });
 
@@ -487,19 +474,6 @@ async function settledIn(svc: TransferService, c: Created): Promise<TransferStat
     await new Promise((r) => setTimeout(r, 20));
   }
   throw new Error('still processing');
-}
-
-/** Runs `fn` with console.error captured; returns what was logged. */
-async function quietly(fn: () => Promise<void>): Promise<unknown[][]> {
-  const logged: unknown[][] = [];
-  const orig = console.error;
-  console.error = (...args: unknown[]) => void logged.push(args);
-  try {
-    await fn();
-  } finally {
-    console.error = orig;
-  }
-  return logged;
 }
 
 describe('background finishing', () => {
