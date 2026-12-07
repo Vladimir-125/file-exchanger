@@ -357,6 +357,20 @@ test('the sender waits for ready before sending data', async () => {
   assert.equal(await got[0]!.blob!.text(), 'hello');
 });
 
+test('the manifest tells the receiver the size of the largest file', async () => {
+  const [tx, rx] = channelPair();
+  let seen: unknown;
+  const done = receiveFiles(rx, {
+    choose: async (m: unknown) => {
+      seen = m;
+      return memorySink();
+    },
+  });
+  await sendFiles(tx, [new File(['abc'], 'a'), new File(['hello'], 'b'), new File([], 'c')]);
+  await done;
+  assert.deepEqual(seen, { count: 3, total: 8, largest: 5 });
+});
+
 test('a refuse reaches the sender as RefusedError with its reason', async () => {
   const [tx, rx] = channelPair();
   const frames: unknown[] = [];

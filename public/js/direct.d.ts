@@ -50,7 +50,7 @@ export function sendFiles(
 export function receiveFiles(
   channel: ChannelLike,
   opts?: {
-    choose?: (manifest: { count: number; total: number }) => Promise<Sink | { refuse: RefuseReason }>;
+    choose?: (manifest: { count: number; total: number; largest: number }) => Promise<Sink | { refuse: RefuseReason }>;
     onFile?: (file: ReceivedFile) => void;
     onProgress?: (received: number, total: number) => void;
   },

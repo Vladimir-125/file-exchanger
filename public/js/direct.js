@@ -3,7 +3,7 @@
 // this module also loads in Node for tests.
 //
 // Protocol on one ordered RTCDataChannel (text frames are JSON):
-//   sender:   {t:'manifest', count, total}
+//   sender:   {t:'manifest', count, total, largest} (largest: the biggest file's size)
 //   receiver: {t:'ready'} once it has somewhere to put the files, or {t:'refuse', reason} where
 //             reason is 'too_large' | 'declined' (the sender waits for this without a timeout)
 //   sender:   per file: header {t:'file', name, size, mime}, binary chunks (64 KB), {t:'end'}
@@ -131,7 +131,8 @@ export async function sendFiles(channel, files, onProgress = () => {}, onAccepte
   answered.catch(() => {}); // handled below by the await
 
   onProgress(0, total);
-  channel.send(JSON.stringify({ t: 'manifest', count: list.length, total }));
+  const largest = list.reduce((max, f) => Math.max(max, f.size), 0);
+  channel.send(JSON.stringify({ t: 'manifest', count: list.length, total, largest }));
   await answered;
   onAccepted();
 
@@ -261,7 +262,7 @@ export function folderSink(dir) {
 const defaultChoose = async ({ total }) => (total <= MEMORY_LIMIT ? memorySink() : { refuse: 'too_large' });
 
 /**
- * Receives files from the channel. On the manifest, choose({ count, total }) picks a sink or
+ * Receives files from the channel. On the manifest, choose({ count, total, largest }) picks a sink or
  * { refuse: 'too_large' | 'declined' }; the receiver answers `ready` or `refuse` (and rejects with
  * RefusedError). onFile({ name, size, mime, ...whatever the sink's close returned }) runs as each
  * file completes; onProgress(received, total). Resolves with every file once the sender is done.
@@ -297,7 +298,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
     const accept = async (manifest) => {
       let choice;
       try {
-        choice = await choose({ count: Number(manifest.count) || 0, total });
+        choice = await choose({ count: Number(manifest.count) || 0, total, largest: Number(manifest.largest) || 0 });
       } catch (err) {
         return fail(err);
       }

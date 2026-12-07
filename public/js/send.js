@@ -304,7 +304,8 @@ function startDirect(files) {
         break;
       }
       case 'peer-joined':
-        // after a refusal the upload offer stays up until someone else opens the link
+        // after a refusal the upload offer stays up; once the refusing receiver leaves (its slot
+        // frees), whoever opens the link next connects again
         if (phase !== 'waiting' && phase !== 'refused') break;
         connect();
         break;
