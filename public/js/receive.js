@@ -1,8 +1,9 @@
 // Receive view (stored transfers, password unlock) and the direct receiver.
 
 import { api, fileUrl, friendlyError, zipUrl } from './api.js';
-import { createPeer, joinOutcome, openSignaling, receiveFiles, wsUrl } from './direct.js';
+import { createPeer, folderSink, joinOutcome, MEMORY_LIMIT, memorySink, openSignaling, receiveFiles, RefusedError, wsUrl } from './direct.js';
 import { $, countdown, fileRow, h, onLeave, progress, setText, showView } from './ui.js';
+import { formatBytes } from './upload.js';
 
 const KEY_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const JOIN_TIMEOUT_MS = 5_000; // no answer from signaling: fall back to the stored lookup
@@ -173,19 +174,74 @@ function receiveDirect(key, sig, iceServers) {
   $('direct-fallback').hidden = true;
   $('direct-progress').hidden = true;
   $('direct-files').replaceChildren();
+  $('direct-folder').hidden = true;
   setText('direct-error', '');
+  setText('direct-note', '');
   setText('direct-status', 'Connected to the sender. Setting up a direct connection...');
 
-  let phase = 'connecting'; // connecting -> receiving -> done; or failed / switched
+  let phase = 'connecting'; // connecting -> receiving -> done; or refused / failed / switched
   const urls = [];
   const onProgress = progress('direct-bar', 'direct-progress-text', 'Received');
   const fail = (text) => {
     if (phase === 'done' || phase === 'switched') return;
     phase = 'failed';
+    $('direct-folder').hidden = true;
     setText('direct-status', '');
     setText('direct-error', text);
     sig.close();
     peer.close();
+  };
+
+  let folderUsed = false;
+  let refusalNote = '';
+  // Where to put the files: memory when they fit, else a folder the receiver picks, else a refusal.
+  const chooseSink = ({ total }) => {
+    if (total <= MEMORY_LIMIT) return memorySink();
+    const size = formatBytes(total);
+    if (!window.showDirectoryPicker) {
+      refusalNote = `These files total ${size}, more than this browser can receive directly. The sender can upload them instead.`;
+      return { refuse: 'too_large' };
+    }
+    return new Promise((resolve) => {
+      const close = () => {
+        $('direct-folder').hidden = true;
+        $('btn-direct-folder').onclick = null;
+        $('btn-direct-decline').onclick = null;
+      };
+      setText('direct-folder-text', `These files total ${size}. Choose a folder to save them in; nothing there is overwritten.`);
+      setText('direct-error', '');
+      setText('direct-status', 'Waiting for you to choose where to save the files...');
+      $('direct-folder').hidden = false;
+      $('btn-direct-folder').onclick = async () => {
+        let dir;
+        try {
+          dir = await window.showDirectoryPicker({ mode: 'readwrite' });
+        } catch (err) {
+          if (err?.name !== 'AbortError') setText('direct-error', 'Could not open that folder. Choose another one or decline.');
+          return; // the prompt stays up
+        }
+        setText('direct-error', '');
+        close();
+        folderUsed = true;
+        setText('direct-status', 'Receiving...');
+        resolve(folderSink(dir));
+      };
+      $('btn-direct-decline').onclick = () => {
+        close();
+        refusalNote = '';
+        resolve({ refuse: 'declined' });
+      };
+      $('btn-direct-folder').focus();
+    });
+  };
+  // The receiver said no: only the peer goes, the signaling socket stays for switch-to-download.
+  const refused = () => {
+    if (phase !== 'receiving' && phase !== 'connecting') return;
+    phase = 'refused';
+    peer.close();
+    $('direct-progress').hidden = true;
+    setText('direct-note', refusalNote);
+    setText('direct-status', 'Waiting for the sender to upload the files instead...');
   };
 
   const peer = createPeer({
@@ -203,25 +259,29 @@ function receiveDirect(key, sig, iceServers) {
         setText('direct-status', 'Receiving...');
       };
       receiveFiles(channel, {
+        choose: chooseSink,
         onFile: (file) => {
-          const url = URL.createObjectURL(file.blob);
-          urls.push(url);
-          $('direct-files').append(
-            fileRow(
-              file.name,
-              file.size,
-              h('a', { className: 'btn small-btn', href: url, download: file.name, 'aria-label': `Save ${file.name}` }, 'Save'),
-            ),
-          );
+          let extra;
+          if (file.savedAs) {
+            extra = h('span', { className: 'muted small' }, `Saved as ${file.savedAs}`);
+          } else {
+            const url = URL.createObjectURL(file.blob);
+            urls.push(url);
+            extra = h('a', { className: 'btn small-btn', href: url, download: file.name, 'aria-label': `Save ${file.name}` }, 'Save');
+          }
+          $('direct-files').append(fileRow(file.name, file.size, extra));
         },
         onProgress,
       }).then(
         () => {
           phase = 'done';
-          setText('direct-status', 'All files received. Save them before leaving this page.');
+          setText('direct-status', folderUsed ? 'All files were saved to the folder.' : 'All files received. Save them before leaving this page.');
           sig.close();
         },
-        () => fail('The connection dropped before every file arrived.'),
+        (err) => {
+          if (err instanceof RefusedError) return refused();
+          fail('The connection dropped before every file arrived.');
+        },
       );
     },
   });

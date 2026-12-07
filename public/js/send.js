@@ -1,7 +1,7 @@
 // Send view (pick files, upload or send directly), Result view, and the direct sender.
 
 import { friendlyError } from './api.js';
-import { createPeer, openSignaling, sendFiles, wsUrl } from './direct.js';
+import { createPeer, openSignaling, RefusedError, sendFiles, wsUrl } from './direct.js';
 import { renderQr } from './qr.js';
 import { $, copyText, countdown, currentView, fileRow, h, onLeave, progress, setText, showView } from './ui.js';
 import { checkLimits, formatBytes, uploadTransfer, xhrPutChunk } from './upload.js';
@@ -255,7 +255,7 @@ function startDirect(files) {
   const view = currentView();
   const mine = () => currentView() === view; // false once this session's view was left
 
-  // phase: hosting -> waiting -> connecting -> sending -> done; or uploading (fallback) / failed
+  // phase: hosting -> waiting -> connecting -> sending -> done; or refused / uploading (fallback) / failed
   let phase = 'hosting';
   let live = null; // { key, liveToken, iceServers }
   let peer = null;
@@ -309,7 +309,7 @@ function startDirect(files) {
         peer?.handleSignal(msg.data);
         break;
       case 'peer-left':
-        if (phase === 'uploading') break; // the upload goes on; the key stays reserved
+        if (phase === 'uploading' || phase === 'refused') break; // the upload goes on / the panel stays; the key stays reserved
         dropPeer();
         phase = 'waiting';
         $('direct-fallback').hidden = true;
@@ -356,6 +356,9 @@ function startDirect(files) {
 
   function offerFallback() {
     if (!mine()) return;
+    setText('direct-fallback-text', "Couldn't connect directly. Upload instead?");
+    $('btn-fallback').hidden = false;
+    $('btn-fallback-wait').hidden = false;
     $('direct-fallback').hidden = false;
     status('');
     $('btn-fallback').focus();
@@ -365,12 +368,17 @@ function startDirect(files) {
     clearTimeout(timer);
     phase = 'sending';
     $('direct-fallback').hidden = true;
-    $('direct-progress').hidden = false;
-    status('Sending...');
+    $('direct-progress').hidden = true;
+    status('Waiting for the receiver to accept...');
     try {
-      await sendFiles(channel, files, onProgress);
-    } catch {
+      await sendFiles(channel, files, onProgress, () => {
+        if (gen !== generation) return;
+        $('direct-progress').hidden = false;
+        status('Sending...');
+      });
+    } catch (err) {
       if (gen !== generation || phase !== 'sending') return; // receiver left: handled by peer-left
+      if (err instanceof RefusedError) return refuse(err.reason);
       return fail('The connection dropped before every file arrived. Please try again.');
     }
     if (gen !== generation) return;
@@ -380,6 +388,26 @@ function startDirect(files) {
     sig.close();
     setTimeout(() => peer?.close(), 1000); // let the ack's channel close cleanly
     $('direct-sender').hidden = true;
+  }
+
+  // The receiver said no. The peer goes, the key and signaling stay, so uploading is still possible.
+  function refuse(reason) {
+    phase = 'refused';
+    dropPeer();
+    if (!mine()) return;
+    let text =
+      reason === 'too_large'
+        ? "The receiver's browser cannot take files this large directly."
+        : 'The receiver declined to save the files to a folder.';
+    const problem = checkLimits(files, app.config);
+    if (problem) text += ` They cannot be uploaded either: ${problem}`;
+    status('');
+    $('direct-progress').hidden = true;
+    setText('direct-fallback-text', problem ? text : `${text} Upload instead?`);
+    $('btn-fallback').hidden = Boolean(problem);
+    $('btn-fallback-wait').hidden = true;
+    $('direct-fallback').hidden = false;
+    if (!problem) $('btn-fallback').focus();
   }
 
   $('btn-fallback-wait').onclick = () => {
