@@ -1,7 +1,7 @@
 // Types for direct.js, so TypeScript tests can import the plain JS module.
 
 export type FileMeta = { name: string; size: number; mime: string };
-export type ReceivedFile = FileMeta & { blob: Blob };
+export type ReceivedFile = FileMeta & { blob?: Blob; savedAs?: string };
 
 /** The parts of RTCDataChannel the protocol uses. */
 export type ChannelLike = {
@@ -18,15 +18,34 @@ export const CHUNK_BYTES: number;
 export const BUFFER_HIGH: number;
 export function encodeHeader(meta: { name: string; size: number; mime?: string }): string;
 export function decodeHeader(buf: string | ArrayBuffer | ArrayBufferView): FileMeta;
+export type RefuseReason = 'too_large' | 'declined';
+export class RefusedError extends Error {
+  reason: RefuseReason;
+  constructor(reason: RefuseReason);
+}
+export type Writer = {
+  write(data: ArrayBuffer): Promise<void>;
+  close(): Promise<object>;
+  abort(): Promise<void>;
+};
+export type Sink = { open(meta: FileMeta): Promise<Writer> };
+export const MEMORY_LIMIT: number;
+export function memorySink(limit?: number): Sink;
+export function folderSink(dir: unknown): Sink;
+export function freeName(name: string, taken: (n: string) => Promise<boolean>): Promise<string>;
 export function sendFiles(
   channel: ChannelLike,
   files: ArrayLike<Blob & { name: string }> | Iterable<Blob & { name: string }>,
   onProgress?: (sent: number, total: number) => void,
+  onAccepted?: () => void,
 ): Promise<void>;
 export function receiveFiles(
   channel: ChannelLike,
-  onFile?: (file: ReceivedFile) => void,
-  onProgress?: (received: number, total: number) => void,
+  opts?: {
+    choose?: (manifest: { count: number; total: number }) => Promise<Sink | { refuse: RefuseReason }>;
+    onFile?: (file: ReceivedFile) => void;
+    onProgress?: (received: number, total: number) => void;
+  },
 ): Promise<ReceivedFile[]>;
 export function joinOutcome(msg: { type: string; [k: string]: unknown }): 'direct' | 'busy' | 'stored';
 export function wsUrl(loc: { protocol: string; host: string }): string;
