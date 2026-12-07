@@ -14,10 +14,9 @@ export type UserService = ReturnType<typeof createUserService>;
 const DUMMY_HASH = await hashPassword('dummy-password-for-timing');
 
 export function createUserService({ db, mailer, now }: { db: Db; mailer: Mailer; config: Config; now: () => number }) {
-  /** Issues a token carrying the credentials the signer-up chose; older tokens of the user are revoked. */
+  /** Issues a token carrying the credentials the signer-up chose; older tokens stay valid until they expire or one is used. */
   function sendConfirmation(user: User, name: string, passwordHash: string, baseUrl: string): void {
     const token = randomToken();
-    db.delete(emailTokens).where(eq(emailTokens.userId, user.id)).run();
     db.insert(emailTokens)
       .values({ tokenHash: sha256Hex(token), userId: user.id, name, passwordHash, expiresAt: new Date(now() + TOKEN_TTL_MS) })
       .run();
@@ -26,7 +25,7 @@ export function createUserService({ db, mailer, now }: { db: Db; mailer: Mailer;
       .send({
         to: user.email,
         subject: 'Confirm your email',
-        text: `Hi ${name},\n\nConfirm your email address to finish creating your account:\n\n${baseUrl}/confirm/${token}\n\nThe link is valid for 24 hours.`,
+        text: `Hi ${name},\n\nConfirm your email address to finish creating your account:\n\n${baseUrl}/confirm/${token}\n\nYou will be asked for the password you chose when signing up. The link is valid for 24 hours.\n\nIf you did not sign up, ignore this message.`,
       })
       .catch((err) => console.error('failed to send confirmation mail', err));
   }
@@ -43,15 +42,21 @@ export function createUserService({ db, mailer, now }: { db: Db; mailer: Mailer;
       sendConfirmation(user, name, passwordHash, baseUrl);
     },
 
-    async confirm(token: string): Promise<number> {
+    /** Confirms the account with the password chosen at signup; the link alone proves nothing. */
+    async confirm(token: string, password: string): Promise<User> {
       const row = db.select().from(emailTokens).where(eq(emailTokens.tokenHash, sha256Hex(token))).get();
       if (!row || row.expiresAt.getTime() <= now()) throw new HttpError(404, 'invalid_token', 'Invalid or expired link');
+      if (!(await verifyPassword(password, row.passwordHash))) throw new HttpError(401, 'wrong_password', 'Wrong password');
+      // the token may have been used while the hash was being checked: re-read in the same synchronous step
+      const live = db.select().from(emailTokens).where(eq(emailTokens.tokenHash, row.tokenHash)).get();
+      if (!live) throw new HttpError(404, 'invalid_token', 'Invalid or expired link');
       db.delete(emailTokens).where(eq(emailTokens.userId, row.userId)).run();
-      db.update(users)
+      return db
+        .update(users)
         .set({ name: row.name, passwordHash: row.passwordHash, confirmedAt: new Date(now()) })
         .where(eq(users.id, row.userId))
-        .run();
-      return row.userId;
+        .returning()
+        .get();
     },
 
     async login(email: string, password: string): Promise<User> {

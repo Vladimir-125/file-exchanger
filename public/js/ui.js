@@ -34,7 +34,7 @@ export function onLeave(fn) {
   leaving.push(fn);
 }
 
-const TABS = { send: 'send', result: 'send', receive: 'receive', direct: null, account: 'account' };
+const TABS = { send: 'send', result: 'send', receive: 'receive', direct: null, account: 'account', confirm: 'account' };
 
 /** Shows one view, hides the rest and runs the previous view's cleanups. */
 export function showView(name) {

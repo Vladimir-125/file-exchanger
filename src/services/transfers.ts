@@ -8,7 +8,7 @@ import { and, asc, desc, eq, gt, inArray, lte, or, sql } from 'drizzle-orm';
 import { ipKeyGenerator } from 'express-rate-limit';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/client.ts';
-import { sessions, transferFiles, transfers, type Transfer, type TransferFile } from '../db/schema.ts';
+import { emailTokens, sessions, transferFiles, transfers, type Transfer, type TransferFile } from '../db/schema.ts';
 import { HttpError } from '../errors.ts';
 import {
   deriveFileKey, encryptFile, hashPassword, newSaltHex, openGrant, randomToken, sealGrant, sha256Hex, verifyPassword,
@@ -542,6 +542,7 @@ export function createTransferService({
         });
       for (const { id } of due) await remove(id);
       db.delete(sessions).where(lte(sessions.expiresAt, new Date(t))).run();
+      db.delete(emailTokens).where(lte(emailTokens.expiresAt, new Date(t))).run();
       return due.length;
     },
   };

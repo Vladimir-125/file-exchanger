@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { cookieJar, makeTestApp, postJson, type TestApp } from './helpers.ts';
+import { makeTestApp, postJson, signIn, type CookieJar, type TestApp } from './helpers.ts';
 
 const MB = 2 ** 20;
 const raw = (b: Buffer) => b as unknown as BodyInit;
@@ -39,15 +39,6 @@ async function share(t: TestApp, files: Upload[], opts: { password?: string; f?:
   });
   assert.equal(done.status, 200, await done.clone().text());
   return { transferId: c.transferId, ready: (await done.json()) as Ready };
-}
-
-async function signedIn(t: TestApp) {
-  const jar = cookieJar();
-  const email = `u${t.mail.length}@example.com`;
-  await fetch(`${t.base}/api/auth/signup`, postJson({ name: 'U', email, password: 'password1' }));
-  const token = t.mail.at(-1)!.text.match(/\/confirm\/([A-Za-z0-9_-]{43})/)![1];
-  assert.equal((await jar.fetch(`${t.base}/confirm/${token}`)).status, 302);
-  return jar;
 }
 
 describe('plain transfers', () => {
@@ -185,14 +176,14 @@ describe('expiry', () => {
 describe('protected transfers', () => {
   let t: TestApp;
   let skew = 0;
-  let sender: Awaited<ReturnType<typeof signedIn>>;
+  let sender: CookieJar;
   const secret = randomBytes(300_000);
   const second = Buffer.from('second secret');
   let ready: Ready;
   let other: Ready;
   before(async () => {
     t = await makeTestApp({ now: () => Date.now() + skew, configEnv: { CHUNK_MB: '1' } });
-    sender = await signedIn(t);
+    sender = await signIn(t);
     const f = sender.fetch.bind(sender);
     ({ ready } = await share(t, [{ name: 'secret.bin', data: secret }, { name: 's.txt', data: second }], { password: 'pw123456', f }));
     ({ ready: other } = await share(t, [{ name: 'other', data: Buffer.from('o') }], { password: 'other-pass', f }));
@@ -353,8 +344,8 @@ describe('owner management', () => {
   after(() => t.close());
 
   it('lists own ready transfers newest first; only the owner deletes', async () => {
-    const alice = await signedIn(t);
-    const bob = await signedIn(t);
+    const alice = await signIn(t);
+    const bob = await signIn(t);
     const af = alice.fetch.bind(alice);
     const { ready: first } = await share(t, [{ name: 'one', data: Buffer.from('1') }], { f: af });
     await new Promise((r) => setTimeout(r, 5));
@@ -466,7 +457,7 @@ describe('complete() after a partial failure', () => {
 
   for (const protectedTransfer of [false, true]) {
     it(`a retry succeeds when the second of three files failed to finalise (${protectedTransfer ? 'protected' : 'plain'})`, async () => {
-      const f = protectedTransfer ? (await signedIn(t)).fetch : fetch;
+      const f = protectedTransfer ? (await signIn(t)).fetch : fetch;
       const datas = [randomBytes(1.5 * MB), randomBytes(700), Buffer.alloc(0)].map((d, i) => (i === 2 ? randomBytes(333) : d));
       const password = protectedTransfer ? 'pw123456' : undefined;
       const res = await f(

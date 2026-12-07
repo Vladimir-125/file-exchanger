@@ -6,7 +6,7 @@ A small self-hosted, ad-free service for sending files. No trackers, no analytic
 - **Direct transfer.** The sender can keep the page open and the file goes straight to the receiver over WebRTC, without being stored on the server. If a direct connection fails or takes longer than 15 seconds after the receiver joins, the sender is offered an "Upload instead" button that stores the file for download.
 - **Stored transfers.** Uploaded files are kept for 24 hours by default and then removed.
 - **Protected files.** Signed-in users can add a password to a transfer. Files are then encrypted at rest (AES-256-GCM, key derived from the password with scrypt) and the password is never stored. The receiver enters the password to download.
-- **Accounts.** Sign-up with email confirmation. An account lists and deletes its own transfers and can set passwords. Sending and receiving without an account is possible.
+- **Accounts.** Sign-up with email confirmation: the mailed link opens a page where you enter your password to confirm. An account lists and deletes its own transfers and can set passwords. Sending and receiving without an account is possible.
 
 Stack: Node 22, TypeScript (run with `tsx`), Express 5, SQLite (`better-sqlite3` + Drizzle ORM), `ws` for WebSocket signaling, plain HTML/JS frontend.
 
