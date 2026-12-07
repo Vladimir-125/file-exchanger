@@ -113,8 +113,16 @@
         <p id="direct-expiry" class="muted"></p>
       </div>
       <p id="direct-status" class="status" aria-live="polite"></p>
+      <p id="direct-note" class="muted" aria-live="polite"></p>
+      <div id="direct-folder" class="notice" hidden>
+        <p id="direct-folder-text"></p>
+        <div class="actions">
+          <button id="btn-direct-folder" type="button" class="btn primary">Choose folder</button>
+          <button id="btn-direct-decline" type="button" class="btn">Decline</button>
+        </div>
+      </div>
       <div id="direct-fallback" class="notice" hidden>
-        <p>Couldn't connect directly. Upload instead?</p>
+        <p id="direct-fallback-text">Couldn't connect directly. Upload instead?</p>
         <div class="actions">
           <button id="btn-fallback" type="button" class="btn primary">Upload instead</button>
           <button id="btn-fallback-wait" type="button" class="btn">Keep trying</button>
