@@ -483,6 +483,62 @@ test('freeName numbers names without an extension', async () => {
   assert.equal(await freeName('a', async (n) => taken.has(n)), 'a (3)');
 });
 
+test('a sink error through receiveFiles rejects and aborts the writer', async () => {
+  const [tx, rx] = channelPair();
+  const events: string[] = [];
+  const inner = memorySink(10);
+  const sink = {
+    async open(meta: { name: string; size: number; mime: string }) {
+      const w = await inner.open(meta);
+      return {
+        write: w.write,
+        close: w.close,
+        async abort() {
+          events.push(`abort ${meta.name}`);
+        },
+      };
+    },
+  };
+  const rejected = assert.rejects(receiveFiles(rx, { choose: async () => sink }), /too_large/);
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 12 }));
+  await wait(5);
+  tx.send(encodeHeader({ name: 'a.bin', size: 12, mime: '' }));
+  tx.send(new Uint8Array(6).buffer);
+  tx.send(new Uint8Array(6).buffer);
+  await rejected;
+  await wait(5);
+  assert.deepEqual(events, ['abort a.bin']);
+});
+
+test('a failing write is aborted even after end and the next header were handled', async () => {
+  const [tx, rx] = channelPair();
+  const dir = fakeDir();
+  const real = folderSink(dir);
+  const sink = {
+    async open(meta: { name: string; size: number; mime: string }) {
+      const w = await real.open(meta);
+      return {
+        async write() {
+          await wait(5);
+          throw new Error('disk full');
+        },
+        close: w.close,
+        abort: w.abort,
+      };
+    },
+  };
+  const rejected = assert.rejects(receiveFiles(rx, { choose: async () => sink }), /disk full/);
+  tx.send(JSON.stringify({ t: 'manifest', count: 2, total: 2 }));
+  await wait(5);
+  tx.send(encodeHeader({ name: 'a', size: 1, mime: '' }));
+  tx.send(new Uint8Array(1).buffer);
+  tx.send(JSON.stringify({ t: 'end' }));
+  tx.send(encodeHeader({ name: 'b', size: 1, mime: '' }));
+  await rejected;
+  await wait(20);
+  assert.deepEqual([...dir.files.keys()], [], 'the partial file was removed');
+});
+
 test('public/index.html loads nothing from other origins', () => {
   const html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
   const refs = [...html.matchAll(/\b(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi)].map((m) => m[1]!);

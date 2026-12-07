@@ -218,6 +218,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
     let received = 0;
     let seenManifest = false;
     let current = null; // { meta, writer, bytes }
+    let openWriter = null; // the writer open inside the chain: set when open resolves, cleared after close
     let dead = false;
     let chain = Promise.resolve(); // serialises every sink call
     const enqueue = (fn) => {
@@ -228,8 +229,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
       if (dead) return;
       dead = true;
       channel.onmessage = null;
-      const open = current;
-      chain = chain.then(() => open?.writer?.abort().catch(() => {}));
+      chain = chain.then(() => openWriter?.abort().catch(() => {}));
       reject(err);
     }
     channel.addEventListener('close', () => dead || fail(closed()), { once: true });
@@ -286,7 +286,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           enqueue(async () => {
             const writer = await sink.open(meta);
             if (dead) await writer.abort().catch(() => {});
-            else cur.writer = writer;
+            else cur.writer = openWriter = writer;
           });
         } else if (msg?.t === 'end') {
           if (!current || current.bytes !== current.meta.size) throw new Error('A file arrived incomplete');
@@ -294,7 +294,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           current = null;
           enqueue(async () => {
             const extra = await cur.writer.close();
-            cur.writer = null;
+            cur.writer = openWriter = null;
             const file = { ...cur.meta, ...extra };
             files.push(file);
             onFile(file);
