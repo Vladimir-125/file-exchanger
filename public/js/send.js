@@ -243,6 +243,8 @@ function startDirect(files) {
   showView('direct');
   $('direct-sender').hidden = false;
   $('direct-fallback').hidden = true;
+  $('direct-folder').hidden = true;
+  setText('direct-note', '');
   $('direct-progress').hidden = true;
   $('direct-files').replaceChildren();
   setText('direct-key', '');
