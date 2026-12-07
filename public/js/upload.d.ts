@@ -12,6 +12,10 @@ export type UploadOptions = {
   liveKey?: string;
   liveToken?: string;
   onProgress?: (sent: number, total: number) => void;
+  /** Called once when the server starts encrypting a protected upload in the background. */
+  onEncrypting?: () => void;
+  /** How often to poll the status while the server encrypts; default 2000 ms. */
+  pollMs?: number;
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   putChunk?: PutChunk;

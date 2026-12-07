@@ -91,11 +91,17 @@ export function transfersRouter(deps: Deps, limits: RateLimits): Router {
 
   router.post('/transfers/:transferId/complete', json, async (req, res) => {
     const opts = completeBody.parse(req.body ?? {});
-    const ready = await transfers.complete(String(req.params.transferId), tokenOf(req), {
+    const result = await transfers.complete(String(req.params.transferId), tokenOf(req), {
       ...opts,
       baseUrl: baseUrlOf(deps.config, req),
     });
-    res.json(ready);
+    // a protected upload is encrypted in the background: poll the status route
+    res.status('status' in result ? 202 : 200).json(result);
+  });
+
+  // no rate limit, like complete: the upload token is the secret
+  router.get('/transfers/:transferId/status', (req, res) => {
+    res.json(transfers.status(String(req.params.transferId), tokenOf(req), baseUrlOf(deps.config, req)));
   });
 
   const ready = async (req: Request): Promise<TransferRecord> => {

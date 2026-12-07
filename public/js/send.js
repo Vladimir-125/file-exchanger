@@ -197,7 +197,13 @@ async function upload() {
   try {
     const password = app.user ? $('send-password').value : '';
     const ready = await tracked(
-      uploadTransfer(files, { password: password || undefined, onProgress, putChunk: xhrPutChunk }),
+      uploadTransfer(files, {
+        password: password || undefined,
+        onProgress,
+        // a protected upload is encrypted on the server after the last chunk; tracked() keeps the leave-page warning up
+        onEncrypting: () => mine() && setText('send-progress-text', 'Encrypting on the server...'),
+        putChunk: xhrPutChunk,
+      }),
     );
     $('send-progress').hidden = true;
     clearSelectionOf(files);

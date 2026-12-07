@@ -119,6 +119,85 @@ test('uploadTransfer gives up after 3 retries and does not retry plain 4xx', asy
   assert.equal(limited.puts, 4);
 });
 
+/** A fake server for one 1-byte file: complete answers 202 processing, then `statuses` in turn. */
+function pollingFetch(statuses: (() => Response)[], calls: string[]) {
+  return async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET';
+    calls.push(`${method} ${url}`);
+    if (method === 'POST' && url === '/api/transfers') {
+      return json(201, { transferId: 't1', uploadToken: 'tok', chunkBytes: 10, files: [{ fileId: 'f1', name: 'a', size: 1 }] });
+    }
+    if (method === 'PUT') return new Response(null, { status: 204 });
+    if (method === 'POST' && url === '/api/transfers/t1/complete') return json(202, { status: 'processing' });
+    if (method === 'GET' && url === '/api/transfers/t1/status') {
+      assert.equal(new Headers(init.headers).get('x-upload-token'), 'tok');
+      const next = statuses.shift();
+      if (!next) throw new Error('polled too often');
+      return next();
+    }
+    throw new Error(`unexpected ${method} ${url}`);
+  };
+}
+
+test('uploadTransfer polls status after a 202 and tolerates network errors', async () => {
+  const ready = { key: 'ABCDEF', url: 'http://x/ABCDEF', expiresAt: 1, protected: true, files: [] };
+  const calls: string[] = [];
+  const fakeFetch = pollingFetch(
+    [
+      () => {
+        throw new TypeError('fetch failed');
+      },
+      () => json(503, { error: { code: 'unavailable', message: 'down' } }),
+      () => json(200, { status: 'processing' }),
+      () => json(200, { status: 'ready', ...ready }),
+    ],
+    calls,
+  );
+  const sleeps: number[] = [];
+  let encrypting = 0;
+  const result = await uploadTransfer([new File(['a'], 'a')], {
+    password: 'pw',
+    fetch: fakeFetch,
+    sleep: async (ms: number) => void sleeps.push(ms),
+    onEncrypting: () => encrypting++,
+  });
+  assert.deepEqual(result, ready);
+  assert.ok(!('status' in result));
+  assert.equal(encrypting, 1);
+  assert.deepEqual(sleeps, [2000, 2000, 2000, 2000]);
+  assert.equal(calls.filter((c) => c === 'GET /api/transfers/t1/status').length, 4);
+
+  // pollMs sets the interval
+  const sleeps2: number[] = [];
+  await uploadTransfer([new File(['a'], 'a')], {
+    fetch: pollingFetch([() => json(200, { status: 'ready', ...ready })], []),
+    sleep: async (ms: number) => void sleeps2.push(ms),
+    pollMs: 50,
+  });
+  assert.deepEqual(sleeps2, [50]);
+});
+
+test('uploadTransfer rejects with the failed status code', async () => {
+  const lost = { code: 'upload_lost', message: 'The server restarted' };
+  const err = (await uploadTransfer([new File(['a'], 'a')], {
+    fetch: pollingFetch([() => json(200, { status: 'failed', error: lost })], []),
+    sleep: async () => {},
+  }).catch((e: unknown) => e)) as { name: string; status: number; code: string; message: string };
+  assert.equal(err.name, 'ApiError');
+  assert.equal(err.code, 'upload_lost');
+  assert.equal(err.message, 'The server restarted');
+
+  // 30 network errors in a row end the wait
+  const down = Array.from({ length: 30 }, () => () => {
+    throw new TypeError('fetch failed');
+  });
+  const gone = (await uploadTransfer([new File(['a'], 'a')], {
+    fetch: pollingFetch(down, []),
+    sleep: async () => {},
+  }).catch((e: unknown) => e)) as { status: number; code: string };
+  assert.equal(gone.code, 'network');
+});
+
 test('a join answer other than joined or busy falls back to the stored lookup', () => {
   assert.equal(joinOutcome({ type: 'joined' }), 'direct');
   assert.equal(joinOutcome({ type: 'busy' }), 'busy');

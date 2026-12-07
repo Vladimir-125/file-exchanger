@@ -14,6 +14,26 @@ type Upload = { name: string; data: Buffer; mime?: string };
 const errCode = async (res: Response) => ((await res.json()) as any).error.code as string;
 const body = async (res: Response) => Buffer.from(await res.arrayBuffer());
 
+type UploadRef = { transferId: string; uploadToken: string };
+
+/** Completes, then polls status every 20 ms until it is not processing (protected uploads); expects ready. */
+async function completeReady(t: TestApp, c: UploadRef): Promise<Ready> {
+  const headers = { 'x-upload-token': c.uploadToken };
+  const done = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
+  assert.ok(done.status === 200 || done.status === 202, `complete: ${done.status} ${await done.clone().text()}`);
+  let s = (await done.json()) as any;
+  while (s.status === 'processing') {
+    await new Promise((r) => setTimeout(r, 20));
+    const res = await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers });
+    assert.equal(res.status, 200, await res.clone().text());
+    s = await res.json();
+  }
+  if (s.status === undefined) return s as Ready;
+  assert.equal(s.status, 'ready', JSON.stringify(s));
+  const { status: _status, ...ready } = s;
+  return ready as Ready;
+}
+
 /** Uploads files through the public API and completes the transfer. */
 async function share(t: TestApp, files: Upload[], opts: { password?: string; f?: Fetch } = {}) {
   const f = opts.f ?? fetch;
@@ -33,12 +53,7 @@ async function share(t: TestApp, files: Upload[], opts: { password?: string; f?:
       assert.equal(put.status, 204, await put.text());
     }
   }
-  const done = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, {
-    method: 'POST',
-    headers: { 'x-upload-token': c.uploadToken },
-  });
-  assert.equal(done.status, 200, await done.clone().text());
-  return { transferId: c.transferId, ready: (await done.json()) as Ready };
+  return { transferId: c.transferId, ready: await completeReady(t, c) };
 }
 
 describe('plain transfers', () => {
@@ -478,16 +493,24 @@ describe('complete() after a partial failure', () => {
       // an empty directory where file 2 must end up makes finalising it fail after file 1 is done
       const blocker = path.join(t.deps.config.dataDir, 'files', c.transferId, c.files[1]!.fileId);
       fs.mkdirSync(blocker);
-      const complete = () =>
-        fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers: { 'x-upload-token': c.uploadToken } });
-      const failed = await complete();
-      assert.ok(failed.status >= 500, `first complete should fail, got ${failed.status}`);
+      const headers = { 'x-upload-token': c.uploadToken };
+      const failed = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
+      if (protectedTransfer) {
+        // encrypted in the background: the failure shows up in the status
+        assert.equal(failed.status, 202);
+        let s: any;
+        do {
+          await new Promise((r) => setTimeout(r, 20));
+          s = await (await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers })).json();
+        } while (s.status === 'processing');
+        assert.equal(s.status, 'failed');
+      } else {
+        assert.ok(failed.status >= 500, `first complete should fail, got ${failed.status}`);
+      }
       await failed.arrayBuffer();
       fs.rmdirSync(blocker);
 
-      const done = await complete();
-      assert.equal(done.status, 200, await done.clone().text());
-      const ready = (await done.json()) as Ready;
+      const ready = await completeReady(t, c);
       const grant = protectedTransfer
         ? `?grant=${encodeURIComponent(((await (await fetch(`${t.base}/api/transfers/${ready.key}/unlock`, postJson({ password }))).json()) as any).grant)}`
         : '';
