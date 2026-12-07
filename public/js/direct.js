@@ -4,10 +4,16 @@
 //
 // Protocol on one ordered RTCDataChannel (text frames are JSON):
 //   sender:   {t:'manifest', count, total}
-//             then per file: header {t:'file', name, size, mime}, binary chunks (64 KB), {t:'end'}
+//   receiver: {t:'ready'} once it has somewhere to put the files, or {t:'refuse', reason} where
+//             reason is 'too_large' | 'declined' (the sender waits for this without a timeout)
+//   sender:   per file: header {t:'file', name, size, mime}, binary chunks (64 KB), {t:'end'}
 //             then {t:'done'}
 //   receiver: {t:'ack'} once every file has arrived
+// The receiver cleans peer file names and fails on data before `ready` or beyond the manifest total.
 
+import { safeDisplayName } from './fileName.js';
+
+export const MEMORY_LIMIT = 1024 ** 3; // the most a receiver keeps in memory without a folder to stream to
 export const CHUNK_BYTES = 64 * 1024;
 export const BUFFER_HIGH = 1024 * 1024; // pause sending above this, resume on bufferedamountlow
 const READ_BYTES = 16 * CHUNK_BYTES; // read the file in larger blocks than it is sent
@@ -55,26 +61,55 @@ function drained(channel) {
   });
 }
 
+/** The receiver turned the transfer down. `reason` is 'too_large' or 'declined'. */
+export class RefusedError extends Error {
+  constructor(reason) {
+    super(`The receiver refused the transfer: ${reason}`);
+    this.name = 'RefusedError';
+    this.reason = reason;
+  }
+}
+
 /**
- * Sends `files` over an open data channel. Resolves when the receiver acknowledges every file.
+ * Sends `files` over an open data channel. Sends the manifest, waits (without a timeout) until the
+ * receiver answers `ready` (then calls onAccepted) or `refuse` (rejects with RefusedError), streams
+ * the files, and resolves when the receiver acknowledges every one. A channel close rejects.
  * onProgress(sent, total) counts bytes handed to the channel.
  */
-export async function sendFiles(channel, files, onProgress = () => {}) {
+export async function sendFiles(channel, files, onProgress = () => {}, onAccepted = () => {}) {
   const list = Array.from(files);
   const total = list.reduce((sum, f) => sum + f.size, 0);
   channel.binaryType = 'arraybuffer';
   channel.bufferedAmountLowThreshold = BUFFER_HIGH;
+  let answer;
+  const answered = new Promise((resolve, reject) => {
+    answer = { resolve, reject };
+  });
   const acked = new Promise((resolve, reject) => {
     channel.onmessage = (e) => {
-      if (control(e.data)?.t === 'ack') resolve();
+      const msg = control(e.data);
+      if (msg?.t === 'ready') answer.resolve();
+      else if (msg?.t === 'refuse') answer.reject(new RefusedError(msg.reason === 'too_large' ? 'too_large' : 'declined'));
+      else if (msg?.t === 'ack') resolve();
     };
-    channel.addEventListener('close', () => reject(closed()), { once: true });
+    channel.addEventListener(
+      'close',
+      () => {
+        answer.reject(closed());
+        reject(closed());
+      },
+      { once: true },
+    );
   });
   acked.catch(() => {}); // a close while still sending is reported by the send loop instead
+  answered.catch(() => {}); // handled below by the await
 
-  let sent = 0;
   onProgress(0, total);
   channel.send(JSON.stringify({ t: 'manifest', count: list.length, total }));
+  await answered;
+  onAccepted();
+
+  let sent = 0;
   for (const file of list) {
     channel.send(encodeHeader({ name: file.name, size: file.size, mime: file.type }));
     for (let offset = 0; offset < file.size; offset += READ_BYTES) {
@@ -94,54 +129,184 @@ export async function sendFiles(channel, files, onProgress = () => {}) {
 }
 
 /**
- * Receives files from the channel. onFile({ name, size, mime, blob }) runs as each file completes;
- * onProgress(received, total). Resolves with every file once the sender is done.
+ * A sink that keeps each file in memory and hands it over as a Blob. Fails with 'too_large' once the
+ * bytes written through it exceed `limit`.
  */
-export function receiveFiles(channel, onFile = () => {}, onProgress = () => {}) {
+export function memorySink(limit = MEMORY_LIMIT) {
+  let written = 0;
+  return {
+    async open(meta) {
+      const parts = [];
+      return {
+        async write(data) {
+          written += data.byteLength;
+          if (written > limit) throw new Error('too_large');
+          parts.push(data);
+        },
+        async close() {
+          return { blob: new Blob(parts, { type: meta.mime }) };
+        },
+        async abort() {
+          parts.length = 0;
+        },
+      };
+    },
+  };
+}
+
+/** `a.txt` becomes `a (2).txt`, then `a (3).txt`...; returns the first name `taken` says is free. */
+export async function freeName(name, taken) {
+  if (!(await taken(name))) return name;
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let n = 2; ; n++) {
+    const candidate = `${base} (${n})${ext}`;
+    if (!(await taken(candidate))) return candidate;
+  }
+}
+
+/** A sink that streams each file into a directory handle, never overwriting an existing file. */
+export function folderSink(dir) {
+  const exists = async (name) => {
+    try {
+      await dir.getFileHandle(name);
+      return true;
+    } catch (err) {
+      if (err?.name === 'NotFoundError') return false;
+      throw err;
+    }
+  };
+  return {
+    async open(meta) {
+      const savedAs = await freeName(meta.name, exists);
+      const handle = await dir.getFileHandle(savedAs, { create: true });
+      const writable = await handle.createWritable();
+      return {
+        write: (data) => writable.write(data),
+        async close() {
+          await writable.close();
+          return { savedAs };
+        },
+        async abort() {
+          try {
+            await writable.abort();
+          } finally {
+            await dir.removeEntry(savedAs).catch(() => {});
+          }
+        },
+      };
+    },
+  };
+}
+
+const defaultChoose = async ({ total }) => (total <= MEMORY_LIMIT ? memorySink() : { refuse: 'too_large' });
+
+/**
+ * Receives files from the channel. On the manifest, choose({ count, total }) picks a sink or
+ * { refuse: 'too_large' | 'declined' }; the receiver answers `ready` or `refuse` (and rejects with
+ * RefusedError). onFile({ name, size, mime, ...whatever the sink's close returned }) runs as each
+ * file completes; onProgress(received, total). Resolves with every file once the sender is done.
+ * Fails on data before `ready`, on more bytes than announced, and on any sink error.
+ */
+export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {}, onProgress = () => {} } = {}) {
   channel.binaryType = 'arraybuffer';
   return new Promise((resolve, reject) => {
     const files = [];
+    let sink = null; // set once `ready` was sent
     let total = 0;
     let received = 0;
-    let current = null; // { meta, parts, bytes }
-    let finished = false;
-    const fail = (err) => {
-      finished = true;
-      channel.onmessage = null;
-      reject(err);
+    let seenManifest = false;
+    let current = null; // { meta, writer, bytes }
+    let dead = false;
+    let chain = Promise.resolve(); // serialises every sink call
+    const enqueue = (fn) => {
+      chain = chain.then(() => (dead ? undefined : fn())).catch(fail);
+      return chain;
     };
-    channel.addEventListener('close', () => finished || fail(closed()), { once: true });
+    function fail(err) {
+      if (dead) return;
+      dead = true;
+      channel.onmessage = null;
+      const open = current;
+      chain = chain.then(() => open?.writer?.abort().catch(() => {}));
+      reject(err);
+    }
+    channel.addEventListener('close', () => dead || fail(closed()), { once: true });
+
+    const accept = async (manifest) => {
+      let choice;
+      try {
+        choice = await choose({ count: Number(manifest.count) || 0, total });
+      } catch (err) {
+        return fail(err);
+      }
+      if (dead) return;
+      if (choice && choice.refuse) {
+        const reason = choice.refuse === 'too_large' ? 'too_large' : 'declined';
+        channel.send(JSON.stringify({ t: 'refuse', reason }));
+        return fail(new RefusedError(reason));
+      }
+      sink = choice;
+      channel.send(JSON.stringify({ t: 'ready' }));
+    };
+
     channel.onmessage = (e) => {
-      if (finished) return;
+      if (dead) return;
       try {
         if (typeof e.data !== 'string') {
           const bytes = e.data.byteLength;
-          if (!current || current.bytes + bytes > current.meta.size) throw new Error('Unexpected file data');
-          current.parts.push(e.data);
-          current.bytes += bytes;
+          if (!sink || !current || current.bytes + bytes > current.meta.size || received + bytes > total) {
+            throw new Error('Unexpected file data');
+          }
+          const cur = current;
+          cur.bytes += bytes;
           received += bytes;
-          onProgress(received, total);
+          const data = e.data;
+          enqueue(async () => {
+            await cur.writer.write(data);
+            onProgress(Math.min(received, total), total);
+          });
           return;
         }
         const msg = control(e.data);
         if (msg?.t === 'manifest') {
+          if (seenManifest) throw new Error('Unexpected manifest');
+          seenManifest = true;
           total = Number(msg.total) || 0;
           onProgress(0, total);
+          accept(msg);
+        } else if (!sink) {
+          throw new Error('Unexpected frame before the transfer was accepted');
         } else if (msg?.t === 'file') {
           if (current) throw new Error('Unexpected file header');
-          current = { meta: decodeHeader(e.data), parts: [], bytes: 0 };
+          const meta = decodeHeader(e.data);
+          meta.name = safeDisplayName(meta.name);
+          const cur = (current = { meta, writer: null, bytes: 0 });
+          enqueue(async () => {
+            const writer = await sink.open(meta);
+            if (dead) await writer.abort().catch(() => {});
+            else cur.writer = writer;
+          });
         } else if (msg?.t === 'end') {
           if (!current || current.bytes !== current.meta.size) throw new Error('A file arrived incomplete');
-          const { name, size, mime } = current.meta;
-          const file = { name, size, mime, blob: new Blob(current.parts, { type: mime }) };
+          const cur = current;
           current = null;
-          files.push(file);
-          onFile(file);
+          enqueue(async () => {
+            const extra = await cur.writer.close();
+            cur.writer = null;
+            const file = { ...cur.meta, ...extra };
+            files.push(file);
+            onFile(file);
+          });
         } else if (msg?.t === 'done') {
           if (current) throw new Error('A file arrived incomplete');
-          finished = true;
-          channel.send(JSON.stringify({ t: 'ack' }));
-          resolve(files);
+          enqueue(async () => {
+            dead = true;
+            channel.onmessage = null;
+            channel.send(JSON.stringify({ t: 'ack' }));
+            resolve(files);
+          });
         }
       } catch (err) {
         fail(err);

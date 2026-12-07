@@ -4,7 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkLimits, isRetryable, planChunks, uploadTransfer, xhrPutChunk } from '../public/js/upload.js';
-import { decodeHeader, encodeHeader, joinOutcome, receiveFiles, sendFiles } from '../public/js/direct.js';
+import {
+  decodeHeader,
+  encodeHeader,
+  folderSink,
+  freeName,
+  joinOutcome,
+  memorySink,
+  receiveFiles,
+  RefusedError,
+  sendFiles,
+} from '../public/js/direct.js';
+import { safeDisplayName } from '../public/js/fileName.js';
 
 const publicDir = fileURLToPath(new URL('../public', import.meta.url));
 
@@ -292,13 +303,184 @@ test('sendFiles and receiveFiles move files over a data channel', async () => {
   const [tx, rx] = channelPair();
   const big = new Uint8Array(200 * 1024).map((_, i) => i % 251);
   const files = [new File([big], 'big.bin', { type: 'application/octet-stream' }), new File([], 'empty.txt')];
-  const got: { name: string; size: number; blob: Blob }[] = [];
-  const done = receiveFiles(rx, (f: { name: string; size: number; blob: Blob }) => got.push(f));
+  const got: { name: string; size: number; blob?: Blob }[] = [];
+  const done = receiveFiles(rx, { onFile: (f: { name: string; size: number; blob?: Blob }) => got.push(f) });
   await sendFiles(tx, files);
   await done;
   assert.equal(tx.bufferedAmountLowThreshold, 1024 * 1024);
   assert.deepEqual(got.map((f) => [f.name, f.size]), [['big.bin', big.length], ['empty.txt', 0]]);
-  assert.deepEqual(new Uint8Array(await got[0]!.blob.arrayBuffer()), big);
+  assert.deepEqual(new Uint8Array(await got[0]!.blob!.arrayBuffer()), big);
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Records every frame a fake channel receives: JSON for text, 'bin' for binary. */
+function record(ch: { onmessage: ((e: { data: unknown }) => void) | null }) {
+  const frames: unknown[] = [];
+  ch.onmessage = (e) => frames.push(typeof e.data === 'string' ? JSON.parse(e.data) : 'bin');
+  return frames;
+}
+
+test('the sender waits for ready before sending data', async () => {
+  const [tx, rx] = channelPair();
+  const seen: unknown[] = [];
+  const realSend = tx.send;
+  tx.send = (d: unknown) => {
+    seen.push(typeof d === 'string' ? JSON.parse(d).t : 'bin');
+    realSend(d);
+  };
+  const got: { name: string; blob?: Blob }[] = [];
+  let readyAt = -1;
+  const rxSend = rx.send;
+  rx.send = (d: unknown) => {
+    if (typeof d === 'string' && JSON.parse(d).t === 'ready') readyAt = seen.length;
+    rxSend(d);
+  };
+  const done = receiveFiles(rx, {
+    choose: async () => {
+      await wait(20);
+      return memorySink();
+    },
+    onFile: (f: { name: string; blob?: Blob }) => got.push(f),
+  });
+  let accepted = false;
+  await sendFiles(tx, [new File(['hello'], 'a.txt')], undefined, () => (accepted = true));
+  await done;
+  assert.equal(readyAt, 1, 'only the manifest was sent before ready');
+  assert.deepEqual(seen.slice(0, 1), ['manifest']);
+  assert.ok(accepted);
+  assert.equal(got[0]!.name, 'a.txt');
+  assert.equal(await got[0]!.blob!.text(), 'hello');
+});
+
+test('a refuse reaches the sender as RefusedError with its reason', async () => {
+  const [tx, rx] = channelPair();
+  const frames: unknown[] = [];
+  const realSend = tx.send;
+  tx.send = (d: unknown) => {
+    frames.push(typeof d === 'string' ? JSON.parse(d).t : 'bin');
+    realSend(d);
+  };
+  const rxResult = receiveFiles(rx, { choose: async () => ({ refuse: 'declined' }) }).then(
+    () => null,
+    (e: unknown) => e,
+  );
+  await assert.rejects(sendFiles(tx, [new File(['x'], 'x.txt')]), (e: unknown) => {
+    assert.ok(e instanceof RefusedError);
+    assert.equal((e as { reason: string }).reason, 'declined');
+    return true;
+  });
+  const rxErr = await rxResult;
+  assert.ok(rxErr instanceof RefusedError);
+  assert.equal((rxErr as { reason: string }).reason, 'declined');
+  assert.deepEqual(frames, ['manifest']);
+});
+
+test('the default receiver refuses more than 1 GB', async () => {
+  const [tx, rx] = channelPair();
+  const frames = record(tx);
+  const done = receiveFiles(rx, {}).catch((e: unknown) => e);
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 1024 ** 3 + 1 }));
+  assert.ok((await done) instanceof RefusedError);
+  await wait(5);
+  assert.deepEqual(frames, [{ t: 'refuse', reason: 'too_large' }]);
+});
+
+test('the receiver fails when data exceeds the announced total', async () => {
+  const [tx, rx] = channelPair();
+  const rejected = assert.rejects(receiveFiles(rx, {}), /Unexpected file data/);
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 4 }));
+  await wait(5);
+  tx.send(encodeHeader({ name: 'a.bin', size: 8, mime: '' }));
+  tx.send(new Uint8Array(8).buffer);
+  await rejected;
+});
+
+test('the receiver fails on data before ready', async () => {
+  const [tx, rx] = channelPair();
+  const rejected = assert.rejects(
+    receiveFiles(rx, { choose: () => new Promise(() => {}) }), // never answers
+    /before the transfer was accepted/,
+  );
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 4 }));
+  tx.send(encodeHeader({ name: 'a.bin', size: 4, mime: '' }));
+  tx.send(new Uint8Array(4).buffer);
+  await rejected;
+});
+
+test('memorySink fails past its limit', async () => {
+  const w = await memorySink(10).open({ name: 'a', size: 12, mime: '' });
+  await w.write(new Uint8Array(6).buffer);
+  await assert.rejects(w.write(new Uint8Array(6).buffer), /too_large/);
+});
+
+test('peer file names are cleaned', async () => {
+  const [tx, rx] = channelPair();
+  const got: { name: string }[] = [];
+  const done = receiveFiles(rx, { choose: async () => memorySink(), onFile: (f: { name: string }) => got.push(f) });
+  tx.onmessage = () => {};
+  const evil = '../evil\u202Egpj.exe';
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 1 }));
+  await wait(5);
+  tx.send(encodeHeader({ name: evil, size: 1, mime: '' }));
+  tx.send(new Uint8Array(1).buffer);
+  tx.send(JSON.stringify({ t: 'end' }));
+  tx.send(JSON.stringify({ t: 'done' }));
+  await done;
+  assert.equal(got[0]!.name, safeDisplayName(evil));
+  assert.ok(!got[0]!.name.includes('/') && !got[0]!.name.includes('\u202E'));
+});
+
+/** An in-memory directory handle: files map name -> bytes, committed on writable close. */
+function fakeDir(existing: string[] = []) {
+  const files = new Map<string, Uint8Array>(existing.map((n) => [n, new Uint8Array()]));
+  return {
+    files,
+    async getFileHandle(name: string, opts?: { create?: boolean }) {
+      if (!files.has(name)) {
+        if (!opts?.create) throw Object.assign(new Error('not found'), { name: 'NotFoundError' });
+        files.set(name, new Uint8Array());
+      }
+      return {
+        async createWritable() {
+          const parts: number[] = [];
+          return {
+            async write(d: ArrayBuffer) {
+              parts.push(...new Uint8Array(d));
+            },
+            async close() {
+              files.set(name, new Uint8Array(parts));
+            },
+            async abort() {},
+          };
+        },
+      };
+    },
+    async removeEntry(name: string) {
+      files.delete(name);
+    },
+  };
+}
+
+test('folderSink never overwrites and removes a failed file', async () => {
+  const dir = fakeDir(['a.txt']);
+  const sink = folderSink(dir);
+  const w1 = await sink.open({ name: 'a.txt', size: 1, mime: '' });
+  await w1.write(new Uint8Array([1]).buffer);
+  assert.deepEqual(await w1.close(), { savedAs: 'a (2).txt' });
+  const w2 = await sink.open({ name: 'a.txt', size: 1, mime: '' });
+  await w2.write(new Uint8Array([2]).buffer);
+  assert.deepEqual(await w2.close(), { savedAs: 'a (3).txt' });
+  const w3 = await sink.open({ name: 'b', size: 1, mime: '' });
+  await w3.write(new Uint8Array([3]).buffer);
+  await w3.abort();
+  assert.deepEqual([...dir.files.keys()].sort(), ['a (2).txt', 'a (3).txt', 'a.txt']);
+  assert.deepEqual([...dir.files.get('a (2).txt')!], [1]);
+});
+
+test('freeName numbers names without an extension', async () => {
+  const taken = new Set(['a', 'a (2)']);
+  assert.equal(await freeName('a', async (n) => taken.has(n)), 'a (3)');
 });
 
 test('public/index.html loads nothing from other origins', () => {

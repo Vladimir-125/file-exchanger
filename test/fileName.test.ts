@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { safeDisplayName } from '../src/lib/fileName.ts';
+import { safeDisplayName as browserSafeDisplayName } from '../public/js/fileName.js';
 
 test('safeDisplayName', () => {
   assert.equal(safeDisplayName('../../etc/passwd'), 'passwd');
@@ -29,4 +30,12 @@ test('safeDisplayName: whitespace-only names and surrogate pairs at the length l
   const cut = safeDisplayName('a' + '\u{1F600}'.repeat(300));
   assert.equal(Array.from(cut).length, 200);
   assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cut), 'no lone surrogate');
+});
+
+test('browser and server safeDisplayName agree', () => {
+  const samples: unknown[] = [
+    'a.txt', '../x/y.pdf', 'C:\\dir\\f.doc', 'invoice\u202Efdp.exe', '\u0085bad', '...hidden', '   ', '',
+    'a'.repeat(300), '😀'.repeat(250), 'a<b>:"|?*.txt', 42, null,
+  ];
+  for (const s of samples) assert.equal(browserSafeDisplayName(s), safeDisplayName(s), String(s));
 });

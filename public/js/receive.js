@@ -202,9 +202,8 @@ function receiveDirect(key, sig, iceServers) {
         $('direct-progress').hidden = false;
         setText('direct-status', 'Receiving...');
       };
-      receiveFiles(
-        channel,
-        (file) => {
+      receiveFiles(channel, {
+        onFile: (file) => {
           const url = URL.createObjectURL(file.blob);
           urls.push(url);
           $('direct-files').append(
@@ -216,7 +215,7 @@ function receiveDirect(key, sig, iceServers) {
           );
         },
         onProgress,
-      ).then(
+      }).then(
         () => {
           phase = 'done';
           setText('direct-status', 'All files received. Save them before leaving this page.');
