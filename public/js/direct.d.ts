@@ -27,6 +27,10 @@ export class RefusedError extends Error {
   reason: RefuseReason;
   constructor(reason: RefuseReason);
 }
+/** The receiver's sink failed; `cause` is the original error. */
+export class SaveError extends Error {
+  constructor(cause: unknown);
+}
 export type Writer = {
   write(data: ArrayBuffer): Promise<void>;
   close(): Promise<object>;

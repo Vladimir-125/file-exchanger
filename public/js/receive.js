@@ -1,7 +1,7 @@
 // Receive view (stored transfers, password unlock) and the direct receiver.
 
 import { api, fileUrl, friendlyError, zipUrl } from './api.js';
-import { createPeer, folderSink, joinOutcome, MEMORY_LIMIT, memorySink, openSignaling, receiveFiles, RefusedError, wsUrl } from './direct.js';
+import { createPeer, folderSink, joinOutcome, MEMORY_LIMIT, memorySink, openSignaling, receiveFiles, RefusedError, SaveError, wsUrl } from './direct.js';
 import { $, countdown, fileRow, h, onLeave, progress, setText, showView } from './ui.js';
 import { formatBytes } from './upload.js';
 
@@ -182,9 +182,16 @@ function receiveDirect(key, sig, iceServers) {
   let phase = 'connecting'; // connecting -> receiving -> done; or refused / failed / switched
   const urls = [];
   const onProgress = progress('direct-bar', 'direct-progress-text', 'Received');
+  // while files are coming in, closing the tab would leave a partial file: ask first
+  const guard = (e) => {
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  const unguard = () => window.removeEventListener('beforeunload', guard);
   const fail = (text) => {
     if (phase === 'done' || phase === 'switched') return;
     phase = 'failed';
+    unguard();
     $('direct-folder').hidden = true;
     setText('direct-status', '');
     setText('direct-error', text);
@@ -194,12 +201,17 @@ function receiveDirect(key, sig, iceServers) {
 
   let folderUsed = false;
   let refusalNote = '';
+  let uploadable = true; // whether the sender could upload the files instead (by the manifest's count and total)
+  const tooBigToUpload = 'They are also too large to upload, so the sender has to split them into smaller transfers.';
   // Where to put the files: memory when they fit, else a folder the receiver picks, else a refusal.
-  const chooseSink = ({ total }) => {
+  const chooseSink = ({ count, total }) => {
+    uploadable = total <= app.config.maxTransferBytes && count <= app.config.maxFilesPerTransfer;
     if (total <= MEMORY_LIMIT) return memorySink();
     const size = formatBytes(total);
     if (!window.showDirectoryPicker) {
-      refusalNote = `These files total ${size}, more than this browser can receive directly. The sender can upload them instead.`;
+      refusalNote = `These files total ${size}, more than this browser can receive directly. ${
+        uploadable ? 'The sender can upload them instead.' : tooBigToUpload
+      }`;
       return { refuse: 'too_large' };
     }
     return new Promise((resolve) => {
@@ -234,7 +246,7 @@ function receiveDirect(key, sig, iceServers) {
       };
       $('btn-direct-decline').onclick = () => {
         close();
-        refusalNote = '';
+        refusalNote = uploadable ? '' : `You declined. ${tooBigToUpload}`;
         resolve({ refuse: 'declined' });
       };
       $('btn-direct-folder').focus();
@@ -244,10 +256,11 @@ function receiveDirect(key, sig, iceServers) {
   const refused = () => {
     if (phase !== 'receiving' && phase !== 'connecting') return;
     phase = 'refused';
+    unguard();
     peer.close();
     $('direct-progress').hidden = true;
     setText('direct-note', refusalNote);
-    setText('direct-status', 'Waiting for the sender to upload the files instead...');
+    setText('direct-status', uploadable ? 'Waiting for the sender to upload the files instead...' : '');
   };
 
   const peer = createPeer({
@@ -261,6 +274,7 @@ function receiveDirect(key, sig, iceServers) {
     onChannel: (channel) => {
       channel.onopen = () => {
         phase = 'receiving';
+        window.addEventListener('beforeunload', guard);
         $('direct-progress').hidden = false;
         setText('direct-status', 'Receiving...');
       };
@@ -281,12 +295,15 @@ function receiveDirect(key, sig, iceServers) {
       }).then(
         () => {
           phase = 'done';
+          unguard();
           setText('direct-status', folderUsed ? 'All files were saved to the folder.' : 'All files received. Save them before leaving this page.');
           sig.close();
         },
         (err) => {
           if (err instanceof RefusedError) return refused();
-          fail('The connection dropped before every file arrived.');
+          if (!(err instanceof SaveError)) return fail('The connection dropped before every file arrived.');
+          if (err.cause?.message === 'too_large') return fail('The files are too large to keep in this browser.');
+          fail(folderUsed ? 'Could not save the files to the folder.' : 'Could not keep the files in this browser.');
         },
       );
     },
@@ -296,6 +313,7 @@ function receiveDirect(key, sig, iceServers) {
     if (msg.type === 'signal') peer.handleSignal(msg.data);
     else if (msg.type === 'switch-to-download') {
       phase = 'switched'; // the sender uploaded the files instead: they are a stored transfer now
+      unguard();
       loadStored(String(msg.key));
     } else if (msg.type === 'peer-left') fail('The sender left before the transfer finished.');
     else if (msg.type === 'expired') fail('The sender is no longer available.');
@@ -305,6 +323,7 @@ function receiveDirect(key, sig, iceServers) {
   $('btn-direct-cancel').onclick = () => app.navigate('/receive');
   onLeave(() => {
     if (phase !== 'done') phase = 'failed';
+    unguard();
     $('direct-folder').hidden = true;
     $('btn-direct-folder').onclick = null;
     $('btn-direct-folder').disabled = false;

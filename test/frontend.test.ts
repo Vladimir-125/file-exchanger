@@ -15,6 +15,7 @@ import {
   memorySink,
   receiveFiles,
   RefusedError,
+  SaveError,
   sendFiles,
   WINDOW_BYTES,
 } from '../public/js/direct.js';
@@ -627,6 +628,30 @@ test('a close while the sender waits for credit rejects', async () => {
   await wait(50);
   for (const fn of listeners) fn();
   await assert.rejects(sending, /connection closed/);
+});
+
+test('sink failures reject as SaveError, a closed channel does not', async () => {
+  const [tx, rx] = channelPair();
+  const broken = { open: async () => Promise.reject(Object.assign(new Error('no space'), { name: 'QuotaExceededError' })) };
+  const rejected = receiveFiles(rx, { choose: async () => broken }).catch((e: unknown) => e);
+  tx.send(JSON.stringify({ t: 'manifest', count: 1, total: 1 }));
+  await wait(5);
+  tx.send(encodeHeader({ name: 'a', size: 1, mime: '' }));
+  const err = await rejected;
+  assert.ok(err instanceof SaveError, String(err));
+  assert.match((err as Error).message, /no space/);
+  assert.equal(((err as Error).cause as Error).name, 'QuotaExceededError');
+
+  const [tx2, rx2] = channelPair();
+  const listeners: (() => void)[] = [];
+  rx2.addEventListener = (type: string, fn: () => void) => void (type === 'close' && listeners.push(fn));
+  const dropped = receiveFiles(rx2, {}).catch((e: unknown) => e);
+  tx2.send(JSON.stringify({ t: 'manifest', count: 1, total: 1 }));
+  await wait(5);
+  for (const fn of listeners) fn();
+  const closedErr = await dropped;
+  assert.ok(!(closedErr instanceof SaveError));
+  assert.match((closedErr as Error).message, /connection closed/);
 });
 
 test('public/index.html loads nothing from other origins', () => {

@@ -1,6 +1,9 @@
 // Entry point: loads config and session, then routes.
-//   /         Send        /receive   Receive (key form)
-//   /account  Account     /confirm/<token>  Confirm an account     /<key>     Receive that key (direct first, then stored)
+//   /                 Send
+//   /receive          Receive (key form)
+//   /account          Account
+//   /confirm/<token>  Confirm an account
+//   /<key>            Receive that key (direct first, then stored)
 
 import { api, friendlyError } from './api.js';
 import * as account from './account.js';
@@ -27,7 +30,15 @@ function route() {
   if (path === '/receive') return receive.showForm();
   if (path === '/account') return account.show();
   const confirm = path.match(/^\/confirm\/([^/]+)$/);
-  if (confirm) return account.showConfirm(decodeURIComponent(confirm[1]));
+  if (confirm) {
+    let token = null; // a malformed escape shows the invalid-link text
+    try {
+      token = decodeURIComponent(confirm[1]);
+    } catch {
+      // keep null
+    }
+    return account.showConfirm(token);
+  }
   const key = path.slice(1);
   if (!key.includes('/')) return receive.open(key);
   app.navigate('/');

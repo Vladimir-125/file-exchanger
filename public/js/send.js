@@ -304,14 +304,20 @@ function startDirect(files) {
         break;
       }
       case 'peer-joined':
-        if (phase !== 'waiting') break;
+        // after a refusal the upload offer stays up until someone else opens the link
+        if (phase !== 'waiting' && phase !== 'refused') break;
         connect();
         break;
       case 'signal':
         peer?.handleSignal(msg.data);
         break;
       case 'peer-left':
-        if (phase === 'uploading' || phase === 'refused') break; // the upload goes on / the panel stays; the key stays reserved
+        if (phase === 'uploading') break; // the upload goes on; the key stays reserved
+        if (phase === 'refused') {
+          // the panel stays; the key now waits for a new receiver and can expire again
+          if (typeof msg.expiresAt === 'number') wait(msg.expiresAt);
+          break;
+        }
         dropPeer();
         phase = 'waiting';
         $('direct-fallback').hidden = true;
@@ -321,7 +327,11 @@ function startDirect(files) {
         break;
       case 'expired':
         if (phase === 'uploading') break; // a claimed key does not expire; complete decides
-        fail('The key expired before anyone connected. Start again to get a new key.');
+        fail(
+          phase === 'refused'
+            ? 'The key expired. Start again to get a new key.'
+            : 'The key expired before anyone connected. Start again to get a new key.',
+        );
         break;
       case 'error':
         if (phase === 'uploading') break;
@@ -340,6 +350,8 @@ function startDirect(files) {
 
   function connect() {
     phase = 'connecting';
+    $('direct-fallback').hidden = true; // a refusal's upload offer, if any
+    setText('direct-error', '');
     status('Receiver found. Connecting directly...');
     stopCountdown();
     setText('direct-expiry', '');
