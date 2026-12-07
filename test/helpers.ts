@@ -113,3 +113,15 @@ export const postJson = (body: unknown): RequestInit => ({
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
 });
+
+export type CookieJar = ReturnType<typeof cookieJar>;
+
+/** Signs up (password `password1`), confirms with the mailed link and returns the signed-in jar. */
+export async function signIn(t: TestApp, email = `u${t.mail.length}@example.com`): Promise<CookieJar> {
+  const jar = cookieJar();
+  await fetch(`${t.base}/api/auth/signup`, postJson({ name: 'U', email, password: 'password1' }));
+  const token = t.mail.at(-1)!.text.match(/\/confirm\/([A-Za-z0-9_-]{43})/)![1];
+  const res = await jar.fetch(`${t.base}/api/auth/confirm`, postJson({ token, password: 'password1' }));
+  if (res.status !== 200) throw new Error(`signIn failed: ${res.status} ${await res.text()}`);
+  return jar;
+}

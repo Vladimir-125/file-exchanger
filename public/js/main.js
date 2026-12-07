@@ -1,6 +1,6 @@
 // Entry point: loads config and session, then routes.
 //   /         Send        /receive   Receive (key form)
-//   /account  Account     /<key>     Receive that key (direct first, then stored)
+//   /account  Account     /confirm/<token>  Confirm an account     /<key>     Receive that key (direct first, then stored)
 
 import { api, friendlyError } from './api.js';
 import * as account from './account.js';
@@ -26,6 +26,8 @@ function route() {
   if (path === '/') return send.show();
   if (path === '/receive') return receive.showForm();
   if (path === '/account') return account.show();
+  const confirm = path.match(/^\/confirm\/([^/]+)$/);
+  if (confirm) return account.showConfirm(decodeURIComponent(confirm[1]));
   const key = path.slice(1);
   if (!key.includes('/')) return receive.open(key);
   app.navigate('/');

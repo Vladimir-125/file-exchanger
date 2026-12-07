@@ -58,7 +58,7 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
 
   // JSON parsing is applied per route (not globally) so routers can take raw bodies.
   // To add a router: one more entry in `api`.
-  const auth = authRouters(deps, limits);
+  const auth = authRouters(deps, limits, path.join(publicDir, 'index.html'));
   const api = [configRouter(deps), auth.api, meRouter(deps), transfersRouter(deps, limits)];
   app.use('/api', ...api);
   app.use('/api', (_req, res) => {

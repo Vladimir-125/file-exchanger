@@ -10,7 +10,7 @@ import { sessions, transfers } from '../src/db/schema.ts';
 import { HttpError } from '../src/errors.ts';
 import { decryptStream, deriveFileKey } from '../src/lib/crypto.ts';
 import { createTransferService } from '../src/services/transfers.ts';
-import { cookieJar, makeTestApp, postJson, type TestApp } from './helpers.ts';
+import { makeTestApp, postJson, signIn, type TestApp } from './helpers.ts';
 
 const MB = 2 ** 20;
 const KEY_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/;
@@ -57,15 +57,6 @@ async function uploadAll(a: ReturnType<typeof api>, c: Created, datas: Buffer[])
       assert.equal(res.status, 204, await res.text());
     }
   }
-}
-
-async function signedIn(t: TestApp) {
-  const jar = cookieJar();
-  const email = `u${t.mail.length}@example.com`;
-  await fetch(`${t.base}/api/auth/signup`, postJson({ name: 'U', email, password: 'password1' }));
-  const token = t.mail.at(-1)!.text.match(/\/confirm\/([A-Za-z0-9_-]{43})/)![1];
-  assert.equal((await jar.fetch(`${t.base}/confirm/${token}`)).status, 302);
-  return jar;
 }
 
 const dirOf = (t: TestApp, transferId: string) => path.join(t.deps.config.dataDir, 'files', transferId);
@@ -297,7 +288,7 @@ describe('transfer limits and passwords', () => {
   });
 
   it('a protected transfer is stored encrypted and the password is not stored', async () => {
-    const jar = await signedIn(t);
+    const jar = await signIn(t);
     const data = randomBytes(0.9 * MB);
     const c = await api(t, jar.fetch).created({ files: [{ name: 'a', size: data.length }], password: 'secret' });
     await uploadAll(a, c, [data]);
@@ -339,7 +330,7 @@ describe('storage cap', () => {
   it('two concurrent creates cannot both pass the cap', async () => {
     const t = await makeTestApp({ configEnv: { CHUNK_MB: '1', STORAGE_CAP_GB: '0.003' } });
     try {
-      const jar = await signedIn(t);
+      const jar = await signIn(t);
       const a = api(t, jar.fetch);
       const body = { files: [{ name: 'a', size: 2 * MB }], password: 'secret' };
       const results = await Promise.all([a.create(body), a.create(body)]);

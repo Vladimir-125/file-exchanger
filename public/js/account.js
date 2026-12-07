@@ -5,6 +5,7 @@ import { $, fileRow, formatDuration, h, setText, showView } from './ui.js';
 
 let app;
 let loadId = 0;
+let confirmToken = '';
 
 export function init(ctx) {
   app = ctx;
@@ -35,6 +36,21 @@ export function init(ctx) {
     }
   });
 
+  $('confirm-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setText('confirm-error', '');
+    try {
+      const { user } = await api.confirm(confirmToken, $('confirm-password').value);
+      $('confirm-form').reset();
+      app.setUser(user);
+      history.replaceState(null, '', '/account');
+      show();
+    } catch (err) {
+      if (err.code === 'invalid_token') $('confirm-form').hidden = true;
+      setText('confirm-error', friendlyError(err));
+    }
+  });
+
   $('btn-logout').addEventListener('click', async () => {
     try {
       await api.logout();
@@ -44,6 +60,16 @@ export function init(ctx) {
     app.setUser(null);
     show();
   });
+}
+
+/** The page behind the emailed link: nothing is confirmed until the password is posted. */
+export function showConfirm(token) {
+  confirmToken = token;
+  showView('confirm');
+  $('confirm-form').hidden = false;
+  $('confirm-form').reset();
+  setText('confirm-error', '');
+  $('confirm-password').focus();
 }
 
 export function show() {

@@ -1,6 +1,5 @@
 import express, { Router, type Request } from 'express';
 import { z } from 'zod';
-import { HttpError } from '../errors.ts';
 import type { Deps } from '../app.ts';
 import type { RateLimits } from '../middleware/rateLimits.ts';
 import { baseUrlOf } from './util.ts';
@@ -12,18 +11,17 @@ const signupBody = z.object({
   email: z.email().max(254),
   password: z.string().min(8).max(200),
 });
+const confirmBody = z.object({ token: z.string().min(1).max(100), password: z.string().min(1).max(200) });
 const loginBody = z.object({ email: z.string().min(1).max(254), password: z.string().min(1).max(200) });
 
 const publicUser = (u: User) => ({ id: u.id, name: u.name, email: u.email });
 
 const regenerate = (req: Request) =>
   new Promise<void>((resolve, reject) => req.session.regenerate((err) => (err ? reject(err) : resolve())));
-const save = (req: Request) =>
-  new Promise<void>((resolve, reject) => req.session.save((err) => (err ? reject(err) : resolve())));
 const destroy = (req: Request) =>
   new Promise<void>((resolve, reject) => req.session.destroy((err) => (err ? reject(err) : resolve())));
 
-export function authRouters(deps: Deps, limits: RateLimits): { api: Router; confirm: Router } {
+export function authRouters(deps: Deps, limits: RateLimits, indexHtml: string): { api: Router; confirm: Router } {
   const users = createUserService(deps);
   const json = express.json({ limit: '1mb' });
 
@@ -40,6 +38,13 @@ export function authRouters(deps: Deps, limits: RateLimits): { api: Router; conf
     req.session.userId = user.id;
     res.json({ user: publicUser(user) });
   });
+  api.post('/auth/confirm', limits.auth, json, async (req, res) => {
+    const body = confirmBody.parse(req.body);
+    const user = await users.confirm(body.token, body.password);
+    await regenerate(req);
+    req.session.userId = user.id;
+    res.json({ user: publicUser(user) });
+  });
   api.post('/auth/logout', async (req, res) => {
     await destroy(req);
     res.clearCookie('fx_sid');
@@ -51,18 +56,9 @@ export function authRouters(deps: Deps, limits: RateLimits): { api: Router; conf
   });
 
   const confirm = Router();
-  confirm.get('/confirm/:token', async (req, res, next) => {
-    try {
-      const userId = await users.confirm(String(req.params.token));
-      await regenerate(req);
-      req.session.userId = userId;
-      await save(req);
-      res.redirect('/');
-    } catch (err) {
-      if (err instanceof HttpError && err.code === 'invalid_token') {
-        res.status(404).type('text/plain').send('This confirmation link is invalid or has expired.');
-      } else next(err);
-    }
+  // the page only shows a password form; nothing is confirmed until the form posts, so link scanners do nothing
+  confirm.get('/confirm/:token', (_req, res) => {
+    res.sendFile(indexHtml);
   });
   return { api, confirm };
 }

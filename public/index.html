@@ -129,6 +129,20 @@
       <div class="actions"><button id="btn-direct-cancel" type="button" class="btn">Cancel</button></div>
     </section>
 
+    <!-- Confirm account -->
+    <section id="view-confirm" class="view" hidden aria-labelledby="confirm-title">
+      <h1 id="confirm-title">Confirm your account</h1>
+      <form id="confirm-form" class="card">
+        <p class="small">Enter the password you chose when signing up.</p>
+        <div class="field">
+          <label for="confirm-password">Password</label>
+          <input id="confirm-password" type="password" autocomplete="current-password" maxlength="200" required>
+        </div>
+        <button type="submit" class="btn primary">Confirm account</button>
+      </form>
+      <p id="confirm-error" class="error" role="alert"></p>
+    </section>
+
     <!-- Account -->
     <section id="view-account" class="view" hidden aria-labelledby="account-title">
       <h1 id="account-title">Account</h1>
