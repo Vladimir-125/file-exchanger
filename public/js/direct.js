@@ -75,6 +75,18 @@ export class RefusedError extends Error {
   }
 }
 
+/** The receiver's sink failed (a folder or disk error, or memory full); `cause` is the original error. */
+export class SaveError extends Error {
+  constructor(cause) {
+    super(`Could not save the files: ${cause?.message ?? cause}`, { cause });
+    this.name = 'SaveError';
+  }
+}
+const saving = (promise) =>
+  promise.catch((err) => {
+    throw new SaveError(err);
+  });
+
 /**
  * Sends `files` over an open data channel. Sends the manifest, waits (without a timeout) until the
  * receiver answers `ready` (then calls onAccepted) or `refuse` (rejects with RefusedError), streams
@@ -253,7 +265,7 @@ const defaultChoose = async ({ total }) => (total <= MEMORY_LIMIT ? memorySink()
  * { refuse: 'too_large' | 'declined' }; the receiver answers `ready` or `refuse` (and rejects with
  * RefusedError). onFile({ name, size, mime, ...whatever the sink's close returned }) runs as each
  * file completes; onProgress(received, total). Resolves with every file once the sender is done.
- * Fails on data before `ready`, on more bytes than announced, and on any sink error.
+ * Fails on data before `ready`, on more bytes than announced, and on any sink error (as SaveError).
  */
 export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {}, onProgress = () => {} } = {}) {
   channel.binaryType = 'arraybuffer';
@@ -312,7 +324,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           received += bytes;
           const data = e.data;
           enqueue(async () => {
-            await cur.writer.write(data);
+            await saving(cur.writer.write(data));
             written += bytes;
             if (written - creditedTo >= CREDIT_BYTES) {
               channel.send(JSON.stringify({ t: 'credit', bytes: written - creditedTo }));
@@ -337,7 +349,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           meta.name = safeDisplayName(meta.name);
           const cur = (current = { meta, writer: null, bytes: 0 });
           enqueue(async () => {
-            const writer = await sink.open(meta);
+            const writer = await saving(sink.open(meta));
             if (dead) await writer.abort().catch(() => {});
             else cur.writer = openWriter = writer;
           });
@@ -346,7 +358,7 @@ export function receiveFiles(channel, { choose = defaultChoose, onFile = () => {
           const cur = current;
           current = null;
           enqueue(async () => {
-            const extra = await cur.writer.close();
+            const extra = await saving(cur.writer.close());
             cur.writer = openWriter = null;
             const file = { ...cur.meta, ...extra };
             files.push(file);

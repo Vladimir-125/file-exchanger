@@ -1,6 +1,6 @@
 // Account view: sign in, sign up, sign out, and the signed-in user's transfers.
 
-import { api, friendlyError } from './api.js';
+import { api, ApiError, friendlyError } from './api.js';
 import { $, fileRow, formatDuration, h, setText, showView } from './ui.js';
 
 let app;
@@ -38,6 +38,9 @@ export function init(ctx) {
 
   $('confirm-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const button = $('confirm-form').querySelector('button[type="submit"]');
+    if (button.disabled) return; // a request is already running
+    button.disabled = true;
     setText('confirm-error', '');
     try {
       const { user } = await api.confirm(confirmToken, $('confirm-password').value);
@@ -48,6 +51,8 @@ export function init(ctx) {
     } catch (err) {
       if (err.code === 'invalid_token') $('confirm-form').hidden = true;
       setText('confirm-error', friendlyError(err));
+    } finally {
+      button.disabled = false;
     }
   });
 
@@ -62,12 +67,20 @@ export function init(ctx) {
   });
 }
 
-/** The page behind the emailed link: nothing is confirmed until the password is posted. */
+/**
+ * The page behind the emailed link: nothing is confirmed until the password is posted.
+ * A null token (a link that cannot be decoded) shows the invalid-link text without the form.
+ */
 export function showConfirm(token) {
-  confirmToken = token;
+  confirmToken = token ?? '';
   showView('confirm');
-  $('confirm-form').hidden = false;
   $('confirm-form').reset();
+  if (token === null) {
+    $('confirm-form').hidden = true;
+    setText('confirm-error', friendlyError(new ApiError(404, 'invalid_token', 'Invalid or expired link')));
+    return;
+  }
+  $('confirm-form').hidden = false;
   setText('confirm-error', '');
   $('confirm-password').focus();
 }
