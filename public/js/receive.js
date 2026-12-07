@@ -213,13 +213,19 @@ function receiveDirect(key, sig, iceServers) {
       setText('direct-status', 'Waiting for you to choose where to save the files...');
       $('direct-folder').hidden = false;
       $('btn-direct-folder').onclick = async () => {
+        const button = $('btn-direct-folder');
+        button.disabled = true; // one picker at a time
         let dir;
         try {
           dir = await window.showDirectoryPicker({ mode: 'readwrite' });
         } catch (err) {
+          if (phase !== 'receiving') return; // the session ended while the dialog was open
+          button.disabled = false;
           if (err?.name !== 'AbortError') setText('direct-error', 'Could not open that folder. Choose another one or decline.');
           return; // the prompt stays up
         }
+        button.disabled = false;
+        if (phase !== 'receiving') return; // the session ended while the dialog was open: nothing to write to
         setText('direct-error', '');
         close();
         folderUsed = true;
@@ -299,6 +305,11 @@ function receiveDirect(key, sig, iceServers) {
   $('btn-direct-cancel').onclick = () => app.navigate('/receive');
   onLeave(() => {
     if (phase !== 'done') phase = 'failed';
+    $('direct-folder').hidden = true;
+    $('btn-direct-folder').onclick = null;
+    $('btn-direct-folder').disabled = false;
+    $('btn-direct-decline').onclick = null;
+    setText('direct-note', '');
     sig.close();
     peer.close();
     for (const url of urls) URL.revokeObjectURL(url);
