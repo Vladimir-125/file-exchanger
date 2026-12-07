@@ -41,7 +41,8 @@ function makeMiss(make: (name: LimitName, extra: Parameters<typeof rateLimit>[0]
   const limiter = make('miss', {
     store,
     skipSuccessfulRequests: true,
-    keyGenerator: (req) => clientKey(req.ip),
+    // inline ipKeyGenerator: the library checks the function's source text for it
+    keyGenerator: (req) => ipKeyGenerator(req.ip ?? ''),
   });
   const handler: RequestHandler = (req, res, next) => {
     const key = clientKey(req.ip);
