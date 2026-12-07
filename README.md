@@ -65,7 +65,7 @@ All settings are environment variables, read from the process environment or a `
 
 ### Chunked upload
 
-Browsers upload each file in chunks of `CHUNK_MB` (default 50, at most 95), one request per chunk. This keeps every request below the 100 MB body limit of tunnels and proxies such as Cloudflare, so large files go through. Chunks are written straight to disk, and the server assembles nothing in memory. Which chunks have arrived is only tracked in memory: if the server restarts during an upload, that upload answers `409 upload_lost` and has to be started again.
+Browsers upload each file in chunks of `CHUNK_MB` (default 50, at most 95), one request per chunk. This keeps every request below the 100 MB body limit of tunnels and proxies such as Cloudflare, so large files go through. Chunks are written straight to disk, and the server assembles nothing in memory. Which chunks have arrived is only tracked in memory: if the server restarts during an upload, that upload answers `409 upload_lost` and has to be started again. A password-protected upload is encrypted after its last chunk, which can take longer than a proxy lets one request run (Cloudflare stops at 100 s), so that happens in the background: `complete` answers `202 {"status":"processing"}` and the page polls `GET /api/transfers/:id/status` (with the upload token) until it reports `ready` or `failed`.
 
 ### ICE servers (direct transfers)
 

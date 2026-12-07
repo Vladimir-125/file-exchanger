@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { eq } from 'drizzle-orm';
-import { sessions, transfers } from '../src/db/schema.ts';
+import { sessions, transfers, users } from '../src/db/schema.ts';
 import { HttpError } from '../src/errors.ts';
 import { decryptStream, deriveFileKey } from '../src/lib/crypto.ts';
-import { createTransferService } from '../src/services/transfers.ts';
+import { createTransferService, type Signaling, type TransferService, type TransferStatus } from '../src/services/transfers.ts';
 import { makeTestApp, postJson, signIn, type TestApp } from './helpers.ts';
 
 const MB = 2 ** 20;
@@ -292,9 +292,7 @@ describe('transfer limits and passwords', () => {
     const data = randomBytes(0.9 * MB);
     const c = await api(t, jar.fetch).created({ files: [{ name: 'a', size: data.length }], password: 'secret' });
     await uploadAll(a, c, [data]);
-    const res = await a.complete(c);
-    assert.equal(res.status, 200);
-    assert.equal(((await res.json()) as any).protected, true);
+    assert.equal((await completeReady(t, c)).protected, true);
 
     const row = t.deps.db.select().from(transfers).where(eq(transfers.id, c.transferId)).get()!;
     assert.match(row.passwordHash!, /^scrypt\$[0-9a-f]+\$[0-9a-f]+$/);
@@ -450,5 +448,236 @@ describe('expiry and cleanup', () => {
     assert.equal(await t.deps.transfers.cleanup(), 1);
     assert.equal(fs.existsSync(dirOf(t, c.transferId)), false);
     assert.equal(t.deps.db.select().from(transfers).all().length, 0);
+  });
+});
+
+/** Completes, then polls status every 20 ms until it is no longer processing; expects ready. */
+async function completeReady(t: TestApp, c: Created): Promise<Ready> {
+  const res = await api(t).complete(c);
+  assert.ok(res.status === 200 || res.status === 202, `complete: ${res.status} ${await res.clone().text()}`);
+  const first = (await res.json()) as any;
+  if (res.status === 200) return first as Ready;
+  const s = await settled(t, c);
+  assert.equal(s.status, 'ready', JSON.stringify(s));
+  const { status: _status, ...ready } = s;
+  return ready as Ready;
+}
+
+type Ready = { key: string; url: string; expiresAt: number; protected: boolean; files: { fileId: string; name: string; size: number }[] };
+const statusOf = (t: TestApp, c: Created, token = c.uploadToken) =>
+  fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers: { 'x-upload-token': token } });
+
+/** Polls the status route every 20 ms until it is not processing. */
+async function settled(t: TestApp, c: Created): Promise<any> {
+  for (let i = 0; i < 500; i++) {
+    const res = await statusOf(t, c);
+    assert.equal(res.status, 200, await res.clone().text());
+    const s = (await res.json()) as any;
+    if (s.status !== 'processing') return s;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('still processing');
+}
+
+/** Polls a service's status until it is not processing. */
+async function settledIn(svc: TransferService, c: Created): Promise<TransferStatus> {
+  for (let i = 0; i < 500; i++) {
+    const s = svc.status(c.transferId, c.uploadToken);
+    if (s.status !== 'processing') return s;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('still processing');
+}
+
+/** Runs `fn` with console.error captured; returns what was logged. */
+async function quietly(fn: () => Promise<void>): Promise<unknown[][]> {
+  const logged: unknown[][] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args);
+  try {
+    await fn();
+  } finally {
+    console.error = orig;
+  }
+  return logged;
+}
+
+describe('background finishing', () => {
+  let t: TestApp;
+  let a: ReturnType<typeof api>;
+  let jar: Awaited<ReturnType<typeof signIn>>;
+  before(async () => {
+    t = await makeTestApp({ configEnv: { CHUNK_MB: '1' } });
+    a = api(t);
+    jar = await signIn(t);
+  });
+  after(() => t.close());
+
+  const protectedUpload = async (datas: Buffer[]) => {
+    const c = await api(t, jar.fetch).created({ files: datas.map((d, i) => ({ name: `f${i}`, size: d.length })), password: 'secret' });
+    await uploadAll(a, c, datas);
+    return c;
+  };
+
+  it('a protected complete is 202 processing, then status turns ready with the complete data', async () => {
+    const data = randomBytes(1.5 * MB);
+    const c = await protectedUpload([data]);
+    const res = await a.complete(c);
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { status: 'processing' });
+
+    const s = await settled(t, c);
+    assert.equal(s.status, 'ready');
+    assert.match(s.key, KEY_RE);
+    assert.equal(s.url, `${t.base}/${s.key}`);
+    assert.equal(s.protected, true);
+    assert.equal(typeof s.expiresAt, 'number');
+    assert.deepEqual(s.files, c.files);
+
+    const row = t.deps.db.select().from(transfers).where(eq(transfers.id, c.transferId)).get()!;
+    assert.equal(row.status, 'ready');
+    const plain = await decryptStream(path.join(dirOf(t, c.transferId), c.files[0]!.fileId), await deriveFileKey('secret', row.encSalt!));
+    const chunks: Buffer[] = [];
+    for await (const ch of plain) chunks.push(ch as Buffer);
+    assert.equal(sha(Buffer.concat(chunks)), sha(data));
+  });
+
+  it('complete again while processing is 202', async () => {
+    const c = await protectedUpload([randomBytes(3 * MB)]);
+    const [first, second] = await Promise.all([a.complete(c), a.complete(c)]);
+    assert.equal(first.status, 202);
+    assert.equal(second.status, 202);
+    assert.deepEqual(await second.json(), { status: 'processing' });
+    await first.arrayBuffer();
+    assert.equal((await settled(t, c)).status, 'ready');
+  });
+
+  it('status with a wrong token is 403 bad_token; unknown id is 404', async () => {
+    const c = await protectedUpload([randomBytes(10)]);
+    await completeReady(t, c);
+    const bad = await statusOf(t, c, 'nope');
+    assert.equal(bad.status, 403);
+    assert.equal(await errCode(bad), 'bad_token');
+    for (const id of [randomUUID(), 'not-a-uuid']) {
+      const res = await fetch(`${t.base}/api/transfers/${id}/status`, { headers: { 'x-upload-token': c.uploadToken } });
+      assert.equal(res.status, 404);
+      assert.equal(await errCode(res), 'not_found');
+    }
+  });
+
+  it('an unprotected complete stays 200 with the ready data', async () => {
+    const data = randomBytes(100);
+    const c = await a.created({ files: [{ name: 'p', size: data.length }] });
+    await uploadAll(a, c, [data]);
+    const res = await a.complete(c);
+    assert.equal(res.status, 200);
+    const ready = (await res.json()) as any;
+    assert.deepEqual(Object.keys(ready).sort(), ['expiresAt', 'files', 'key', 'protected', 'url']);
+    assert.equal(ready.protected, false);
+    const s = (await (await statusOf(t, c)).json()) as any;
+    assert.deepEqual(s, { status: 'ready', ...ready });
+  });
+
+  it('a failed finish reports failed and can be retried', async () => {
+    const data = randomBytes(1.5 * MB);
+    const c = await protectedUpload([data]);
+    const blocker = path.join(dirOf(t, c.transferId), `${c.files[0]!.fileId}.enc`);
+    fs.mkdirSync(blocker);
+    let s: any;
+    const logged = await quietly(async () => {
+      assert.equal((await a.complete(c)).status, 202);
+      s = await settled(t, c);
+    });
+    assert.equal(logged.length, 1, 'the unexpected failure is logged once');
+    assert.equal(s.status, 'failed');
+    assert.equal(s.error.code, 'internal');
+    fs.rmdirSync(blocker);
+
+    const again = await a.complete(c);
+    assert.equal(again.status, 202);
+    await again.arrayBuffer();
+    assert.equal((await settled(t, c)).status, 'ready');
+  });
+
+  it('a restart while processing reports upload_lost', async () => {
+    const c = await protectedUpload([randomBytes(3 * MB)]);
+    assert.equal((await a.complete(c)).status, 202);
+    const restarted = createTransferService({ db: t.deps.db, config: t.deps.config, now: Date.now });
+    assert.deepEqual(restarted.status(c.transferId, c.uploadToken), {
+      status: 'failed',
+      error: { code: 'upload_lost', message: 'The server restarted during this upload; start a new transfer' },
+    });
+    assert.equal((await settled(t, c)).status, 'ready'); // let the first service finish
+  });
+
+  it("a ready transfer's status is answered after a restart", async () => {
+    const c = await protectedUpload([randomBytes(10)]);
+    const ready = await completeReady(t, c);
+    const restarted = createTransferService({ db: t.deps.db, config: t.deps.config, now: Date.now });
+    const s = restarted.status(c.transferId, c.uploadToken, t.base);
+    assert.deepEqual(s, { status: 'ready', ...ready });
+    assert.throws(
+      () => restarted.status(c.transferId, 'nope'),
+      (err) => err instanceof HttpError && err.status === 403 && err.code === 'bad_token',
+    );
+  });
+
+  it('a protected fallback keeps the live key and notifies when finished', async () => {
+    const calls: string[] = [];
+    const stub: Signaling = {
+      isLive: () => false,
+      claimLiveKey: (k) => (calls.push(`claim ${k}`), true),
+      releaseClaim: (k) => void calls.push(`release ${k}`),
+      dropClaimed: (k) => void calls.push(`drop ${k}`),
+      notifyStored: (k) => void calls.push(`notify ${k}`),
+    };
+    const svc = createTransferService({ db: t.deps.db, config: t.deps.config, now: Date.now, signaling: stub });
+    const ownerId = t.deps.db.select().from(users).get()!.id;
+    const upload = async (data: Buffer) => {
+      const c = await svc.create({ files: [{ name: 'x', size: data.length }], password: 'secret', ownerId, ip: '10.0.0.9' });
+      for (let i = 0; i * c.chunkBytes < data.length; i++) {
+        await svc.writeChunk(c.transferId, c.files[0]!.fileId, i, c.uploadToken, Readable.from([data.subarray(i * c.chunkBytes, (i + 1) * c.chunkBytes)]));
+      }
+      return c;
+    };
+    const live = { liveKey: 'K7PX3M', liveToken: 'lt' };
+
+    const c = await upload(randomBytes(1.5 * MB));
+    assert.deepEqual(await svc.complete(c.transferId, c.uploadToken, live), { status: 'processing' });
+    const s = await settledIn(svc, c);
+    assert.equal(s.status, 'ready');
+    assert.equal(s.status === 'ready' && s.key, 'K7PX3M');
+    assert.deepEqual(calls.filter((x) => x.startsWith('notify')), ['notify K7PX3M']);
+    assert.ok(!calls.some((x) => x.startsWith('release') || x.startsWith('drop')));
+
+    calls.length = 0;
+    const live2 = { liveKey: 'K7PX3N', liveToken: 'lt2' };
+    const f = await upload(randomBytes(100));
+    fs.mkdirSync(path.join(dirOf(t, f.transferId), `${f.files[0]!.fileId}.enc`));
+    let failed: TransferStatus | undefined;
+    await quietly(async () => {
+      assert.deepEqual(await svc.complete(f.transferId, f.uploadToken, live2), { status: 'processing' });
+      failed = await settledIn(svc, f);
+    });
+    assert.equal(failed?.status, 'failed');
+    assert.deepEqual(calls, ['claim K7PX3N', 'release K7PX3N']);
+  });
+
+  it('cleanup never removes a transfer that is processing', async () => {
+    let now = Date.now();
+    const t2 = await makeTestApp({ now: () => now, configEnv: { CHUNK_MB: '1' } });
+    try {
+      const j2 = await signIn(t2);
+      const c = await api(t2, j2.fetch).created({ files: [{ name: 'a', size: 2 * MB }], password: 'secret' });
+      await uploadAll(api(t2), c, [randomBytes(2 * MB)]);
+      now += 25 * 3600_000; // past both the abandon time and the transfer TTL
+      const done = t2.deps.transfers.complete(c.transferId, c.uploadToken);
+      assert.equal(await t2.deps.transfers.cleanup(), 0);
+      assert.ok(fs.existsSync(dirOf(t2, c.transferId)));
+      await done;
+      assert.equal((await settled(t2, c)).status, 'ready');
+    } finally {
+      await t2.close();
+    }
   });
 });

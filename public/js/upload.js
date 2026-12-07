@@ -5,6 +5,8 @@ import { ApiError, errorFrom, request } from './api.js';
 
 const BACKOFF_MS = [1000, 2000, 4000];
 const CHUNK_STALL_MS = 60_000; // no upload progress for this long: the chunk PUT fails and is retried
+const POLL_MS = 2000; // how often to ask whether a protected upload has finished encrypting
+const MAX_POLL_ERRORS = 30; // status checks that may fail in a row (network, 5xx) before giving up
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const enc = encodeURIComponent;
 
@@ -91,12 +93,15 @@ export function xhrPutChunk(url, blob, token, onBytes, stallMs = CHUNK_STALL_MS)
 }
 
 /**
- * Uploads `files` as one transfer and returns the ReadyTransfer from `complete`.
+ * Uploads `files` as one transfer and returns its ReadyTransfer. A protected upload is encrypted
+ * on the server after `complete`: then `onEncrypting()` is called once and the status is polled
+ * every `pollMs` until it is ready (or failed, which rejects with an ApiError).
  * opts: password, liveKey + liveToken (fallback for a direct transfer), onProgress(sent, total),
- * and for tests or the browser: fetch, sleep, putChunk(url, blob, token, onBytes).
+ * onEncrypting(), pollMs, and for tests or the browser: fetch, sleep, putChunk(url, blob, token, onBytes).
  */
 export async function uploadTransfer(files, opts = {}) {
-  const { password, liveKey, liveToken, onProgress = () => {}, fetch, sleep = defaultSleep } = opts;
+  const { password, liveKey, liveToken, onProgress = () => {}, onEncrypting = () => {}, fetch, sleep = defaultSleep } = opts;
+  const pollMs = opts.pollMs ?? POLL_MS;
   const putChunk = opts.putChunk ?? fetchPut(fetch);
   const list = Array.from(files);
   const total = list.reduce((sum, f) => sum + f.size, 0);
@@ -134,10 +139,32 @@ export async function uploadTransfer(files, opts = {}) {
     }
   }
 
-  return request(`/api/transfers/${enc(transferId)}/complete`, {
+  const completed = await request(`/api/transfers/${enc(transferId)}/complete`, {
     method: 'POST',
     headers: { 'x-upload-token': uploadToken },
     json: liveKey && liveToken ? { liveKey, liveToken } : {},
     fetch,
   });
+  if (completed?.status !== 'processing') return completed;
+
+  onEncrypting();
+  for (let errors = 0; ; ) {
+    await sleep(pollMs);
+    let current;
+    try {
+      current = await request(`/api/transfers/${enc(transferId)}/status`, {
+        headers: { 'x-upload-token': uploadToken },
+        fetch,
+      });
+    } catch (err) {
+      if (isRetryable(err) && ++errors < MAX_POLL_ERRORS) continue;
+      throw err;
+    }
+    errors = 0;
+    if (current.status === 'ready') {
+      const { status: _status, ...ready } = current;
+      return ready;
+    }
+    if (current.status === 'failed') throw new ApiError(409, current.error.code, current.error.message);
+  }
 }

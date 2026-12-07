@@ -36,6 +36,10 @@ export type CreateInput = {
 export type PublicFile = { fileId: string; name: string; size: number };
 export type CreateResult = { transferId: string; uploadToken: string; chunkBytes: number; files: PublicFile[] };
 export type ReadyTransfer = { key: string; url: string; expiresAt: number; protected: boolean; files: PublicFile[] };
+export type TransferStatus =
+  | { status: 'processing' }
+  | ({ status: 'ready' } & ReadyTransfer)
+  | { status: 'failed'; error: { code: string; message: string } };
 export type TransferRecord = { transfer: Transfer; files: TransferFile[] };
 export type TransferView = { key: string; expiresAt: number; protected: boolean; files: PublicFile[] | null };
 export type OpenedFile = { name: string; size: number; mime: string; stream: Readable };
@@ -56,6 +60,8 @@ type UploadState = {
   lastActivity: number; // when a chunk was last written successfully
   client: string; // rate-limit key of the creator's IP (IPv6 by prefix)
   size: number; // bytes reserved against the storage cap
+  finishing?: Promise<void>; // a protected upload being encrypted in the background
+  failure?: HttpError; // why the last background finish failed; cleared by the next complete
 };
 
 const notFound = () => new HttpError(404, 'not_found', 'Transfer not found');
@@ -89,12 +95,18 @@ export function createTransferService({
   const dirOf = (transferId: string) => path.join(config.dataDir, 'files', transferId);
   const chunkCount = (size: number) => Math.ceil(size / config.chunkBytes);
 
-  /** Loads an uploading transfer the token opens; ids are checked to be UUIDs before any lookup. */
-  function uploadingTransfer(transferId: string, uploadToken: string): Transfer {
+  /** Loads a transfer the upload token opens; ids are checked to be UUIDs before any lookup. */
+  function tokenTransfer(transferId: string, uploadToken: string): Transfer {
     if (!UUID.test(transferId)) throw notFound();
     const row = db.select().from(transfers).where(eq(transfers.id, transferId)).get();
     if (!row) throw notFound();
     if (!tokenMatches(uploadToken, row.uploadTokenHash)) throw new HttpError(403, 'bad_token', 'Invalid upload token');
+    return row;
+  }
+
+  /** Like tokenTransfer, but only while the transfer is still uploading. */
+  function uploadingTransfer(transferId: string, uploadToken: string): Transfer {
+    const row = tokenTransfer(transferId, uploadToken);
     if (row.status !== 'uploading') throw notUploading();
     return row;
   }
@@ -145,6 +157,102 @@ export function createTransferService({
       .get();
     if (!transfer || transfer.expiresAt.getTime() <= now()) return null;
     return { transfer, files: filesOf(transfer.id) };
+  }
+
+  type Live = { liveKey: string | null; liveToken?: string; claimed: boolean };
+
+  /**
+   * Finalises the files of an upload whose chunks are all in (`state.completing` is set) and turns
+   * the row ready. On failure `completing` is reset and the live key, if claimed, released.
+   */
+  async function finalise(
+    row: Transfer,
+    state: UploadState,
+    files: TransferFile[],
+    live: Live,
+    baseUrl?: string,
+  ): Promise<ReadyTransfer> {
+    const { liveKey, liveToken, claimed } = live;
+    const claimLive = () => liveKey !== null && signaling?.claimLiveKey(liveKey, liveToken!) === true;
+    const dir = dirOf(row.id);
+    let key: string;
+    let expiresAt: number;
+    let keptLive = false;
+    try {
+      // Finalising is not atomic across files, so a failure part-way leaves some files finalised
+      // (final file present, `.part` gone) and some not. A retry must still succeed: a file counts
+      // as finalised when its `.part` is gone and its final file has the expected size (encrypted:
+      // size + ENC_OVERHEAD). Finals only ever appear by rename (plain: from the `.part`; protected:
+      // from a finished temp file), so a partial final file is never mistaken for a finished one.
+      const pending: typeof files = [];
+      for (const f of files) {
+        const partSize = await fs.stat(path.join(dir, `${f.storedName}.part`)).then((s) => s.size, () => -1);
+        if (partSize === f.size) {
+          pending.push(f);
+          continue;
+        }
+        const finalSize = await fs
+          .stat(path.join(dir, f.storedName))
+          .then((s) => (s.isFile() ? s.size : -1), () => -1);
+        if (partSize !== -1 || finalSize !== f.size + (row.passwordHash ? ENC_OVERHEAD : 0)) throw incomplete();
+      }
+      const fileKey = row.passwordHash ? await deriveFileKey(state.password!, row.encSalt!) : null;
+      for (const f of pending) {
+        const part = path.join(dir, `${f.storedName}.part`);
+        const final = path.join(dir, f.storedName);
+        if (fileKey) {
+          const tmp = `${final}.enc`;
+          try {
+            await encryptFile(part, tmp, fileKey);
+            await fs.rename(tmp, final);
+          } catch (err) {
+            await fs.rm(tmp, { force: true });
+            throw err;
+          }
+          await fs.unlink(part);
+        } else {
+          await fs.rename(part, final);
+        }
+      }
+
+      // key generation and the update are synchronous, so no other transfer can take the key meanwhile
+      const inDb = (k: string) =>
+        db.select({ id: transfers.id }).from(transfers).where(eq(transfers.key, k)).get() !== undefined;
+      const isTaken = (k: string) => signaling?.isLive(k) === true || inDb(k);
+      // claimed again: the sender may have left during the awaits, freeing the key
+      keptLive = claimLive() && !inDb(liveKey!);
+      key = keptLive ? liveKey! : generateKey(config.keyLength, isTaken);
+      expiresAt = now() + config.transferTtlMs; // the TTL counts from when the files become available
+      db.update(transfers)
+        .set({ status: 'ready', key, expiresAt: new Date(expiresAt) })
+        .where(eq(transfers.id, row.id))
+        .run();
+    } catch (err) {
+      state.completing = false; // otherwise cleanup would skip this transfer forever
+      if (claimed) signaling!.releaseClaim(liveKey!, liveToken!); // a failed upload must not keep the live key from expiring
+      throw err;
+    }
+    uploads.delete(row.id);
+    if (keptLive) signaling?.notifyStored(key);
+    else if (claimed) signaling!.dropClaimed(liveKey!, liveToken!); // the key went to another row: end the receiver's wait
+
+    return {
+      key,
+      url: urlOf(key, baseUrl),
+      expiresAt,
+      protected: row.passwordHash !== null,
+      files: publicFiles(files),
+    };
+  }
+
+  function readyOf(row: Transfer, baseUrl?: string): ReadyTransfer {
+    return {
+      key: row.key!,
+      url: urlOf(row.key!, baseUrl),
+      expiresAt: row.expiresAt.getTime(),
+      protected: row.passwordHash !== null,
+      files: publicFiles(filesOf(row.id)),
+    };
   }
 
   async function remove(transferId: string): Promise<void> {
@@ -315,9 +423,19 @@ export function createTransferService({
       state.lastActivity = now(); // only a written chunk counts as progress: failing PUTs cannot keep a reservation
     },
 
-    async complete(transferId: string, uploadToken: string, opts: CompleteOpts = {}): Promise<ReadyTransfer> {
+    /**
+     * Checks every chunk is in, then finalises. An unprotected upload finishes in the request;
+     * a protected one is encrypted in the background (it can outlast a proxy's request timeout):
+     * the answer is `processing` and `status` reports how it ends.
+     */
+    async complete(
+      transferId: string,
+      uploadToken: string,
+      opts: CompleteOpts = {},
+    ): Promise<ReadyTransfer | { status: 'processing' }> {
       const row = uploadingTransfer(transferId, uploadToken);
       const state = stateOf(row);
+      if (state.finishing) return { status: 'processing' };
       if (state.completing) throw notUploading();
       if (state.inflight > 0) throw incomplete();
       const files = filesOf(transferId);
@@ -325,86 +443,40 @@ export function createTransferService({
         const got = state.received.get(f.id);
         for (let i = 0; i < chunkCount(f.size); i++) if (!got?.has(i)) throw incomplete();
       }
+      state.failure = undefined; // a retry after a failed background finish
 
       // a fallback upload from a direct transfer keeps the live key the receiver is waiting on;
       // claiming it now also stops it expiring while the files are finalised
       const liveKey = opts.liveToken === undefined ? null : normalizeKey(opts.liveKey, config.keyLength);
-      const claimLive = () => liveKey !== null && signaling?.claimLiveKey(liveKey, opts.liveToken!) === true;
-      const claimed = claimLive();
-      const release = () => {
-        if (claimed) signaling!.releaseClaim(liveKey!, opts.liveToken!);
-      };
+      const claimed = liveKey !== null && signaling?.claimLiveKey(liveKey, opts.liveToken!) === true;
+      const live: Live = { liveKey, liveToken: opts.liveToken, claimed };
 
       state.completing = true; // blocks new chunks and a second complete while files are finalised
-      const dir = dirOf(transferId);
-      let key: string;
-      let expiresAt: number;
-      let keptLive = false;
-      try {
-        // Finalising is not atomic across files, so a failure part-way leaves some files finalised
-        // (final file present, `.part` gone) and some not. A retry must still succeed: a file counts
-        // as finalised when its `.part` is gone and its final file has the expected size (encrypted:
-        // size + ENC_OVERHEAD). Finals only ever appear by rename (plain: from the `.part`; protected:
-        // from a finished temp file), so a partial final file is never mistaken for a finished one.
-        const pending: typeof files = [];
-        for (const f of files) {
-          const partSize = await fs.stat(path.join(dir, `${f.storedName}.part`)).then((s) => s.size, () => -1);
-          if (partSize === f.size) {
-            pending.push(f);
-            continue;
-          }
-          const finalSize = await fs
-            .stat(path.join(dir, f.storedName))
-            .then((s) => (s.isFile() ? s.size : -1), () => -1);
-          if (partSize !== -1 || finalSize !== f.size + (row.passwordHash ? ENC_OVERHEAD : 0)) throw incomplete();
-        }
-        const fileKey = row.passwordHash ? await deriveFileKey(state.password!, row.encSalt!) : null;
-        for (const f of pending) {
-          const part = path.join(dir, `${f.storedName}.part`);
-          const final = path.join(dir, f.storedName);
-          if (fileKey) {
-            const tmp = `${final}.enc`;
-            try {
-              await encryptFile(part, tmp, fileKey);
-              await fs.rename(tmp, final);
-            } catch (err) {
-              await fs.rm(tmp, { force: true });
-              throw err;
-            }
-            await fs.unlink(part);
-          } else {
-            await fs.rename(part, final);
-          }
-        }
+      if (row.passwordHash === null) return finalise(row, state, files, live, opts.baseUrl);
 
-        // key generation and the update are synchronous, so no other transfer can take the key meanwhile
-        const inDb = (k: string) =>
-          db.select({ id: transfers.id }).from(transfers).where(eq(transfers.key, k)).get() !== undefined;
-        const isTaken = (k: string) => signaling?.isLive(k) === true || inDb(k);
-        // claimed again: the sender may have left during the awaits, freeing the key
-        keptLive = claimLive() && !inDb(liveKey!);
-        key = keptLive ? liveKey! : generateKey(config.keyLength, isTaken);
-        expiresAt = now() + config.transferTtlMs; // the TTL counts from when the files become available
-        db.update(transfers)
-          .set({ status: 'ready', key, expiresAt: new Date(expiresAt) })
-          .where(eq(transfers.id, transferId))
-          .run();
-      } catch (err) {
-        state.completing = false; // otherwise cleanup would skip this transfer forever
-        release(); // a failed upload must not keep the live key from expiring
-        throw err;
-      }
-      uploads.delete(transferId);
-      if (keptLive) signaling?.notifyStored(key);
-      else if (claimed) signaling!.dropClaimed(liveKey!, opts.liveToken!); // the key went to another row: end the receiver's wait
+      state.finishing = finalise(row, state, files, live).then(
+        () => {}, // the row is ready: status answers from the database from now on
+        (err: unknown) => {
+          if (err instanceof HttpError) state.failure = err;
+          else {
+            console.error('finishing a protected upload failed:', err);
+            state.failure = new HttpError(500, 'internal', 'Internal server error');
+          }
+          state.finishing = undefined;
+        },
+      );
+      return { status: 'processing' };
+    },
 
-      return {
-        key,
-        url: urlOf(key, opts.baseUrl),
-        expiresAt,
-        protected: row.passwordHash !== null,
-        files: publicFiles(files),
-      };
+    /** How a complete ended: answered from the database once ready, so it survives a restart. */
+    status(transferId: string, uploadToken: string, baseUrl?: string): TransferStatus {
+      const row = tokenTransfer(transferId, uploadToken);
+      if (row.status === 'ready') return { status: 'ready', ...readyOf(row, baseUrl) };
+      const state = uploads.get(row.id);
+      const failure = state ? state.failure : uploadLost();
+      if (failure) return { status: 'failed', error: { code: failure.code, message: failure.message } };
+      if (state!.completing) return { status: 'processing' };
+      throw notUploading();
     },
 
     findReady,
