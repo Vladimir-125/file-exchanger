@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -124,4 +125,52 @@ export async function signIn(t: TestApp, email = `u${t.mail.length}@example.com`
   const res = await jar.fetch(`${t.base}/api/auth/confirm`, postJson({ token, password: 'password1' }));
   if (res.status !== 200) throw new Error(`signIn failed: ${res.status} ${await res.text()}`);
   return jar;
+}
+
+export type Ready = {
+  key: string;
+  url: string;
+  expiresAt: number;
+  protected: boolean;
+  files: { fileId: string; name: string; size: number }[];
+};
+
+/**
+ * Completes an upload, then (protected uploads answer 202) polls its status every 20 ms until it is
+ * no longer processing; expects ready. Gives up after `timeoutMs` (default 10 s) instead of looping.
+ */
+export async function completeReady(
+  t: Pick<TestApp, 'base'>,
+  c: { transferId: string; uploadToken: string },
+  { timeoutMs = 10_000 } = {},
+): Promise<Ready> {
+  const headers = { 'x-upload-token': c.uploadToken };
+  const done = await fetch(`${t.base}/api/transfers/${c.transferId}/complete`, { method: 'POST', headers });
+  assert.ok(done.status === 200 || done.status === 202, `complete: ${done.status} ${await done.clone().text()}`);
+  let s = (await done.json()) as any;
+  if (done.status === 200) return s as Ready;
+  const deadline = Date.now() + timeoutMs;
+  while (s.status === 'processing') {
+    if (Date.now() > deadline) throw new Error(`still processing after ${timeoutMs} ms`);
+    await new Promise((r) => setTimeout(r, 20));
+    const res = await fetch(`${t.base}/api/transfers/${c.transferId}/status`, { headers });
+    assert.equal(res.status, 200, await res.clone().text());
+    s = await res.json();
+  }
+  assert.equal(s.status, 'ready', JSON.stringify(s));
+  const { status: _status, ...ready } = s;
+  return ready as Ready;
+}
+
+/** Runs `fn` with console.error captured (so expected failures print nothing); returns what was logged. */
+export async function quietly(fn: () => Promise<void>): Promise<unknown[][]> {
+  const logged: unknown[][] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args);
+  try {
+    await fn();
+  } finally {
+    console.error = orig;
+  }
+  return logged;
 }
