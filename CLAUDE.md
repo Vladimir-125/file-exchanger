@@ -16,7 +16,7 @@ Node 22, ESM, TypeScript `strict`, run with `tsx` (no build step; the local Node
 - `npm run dev`: same with `tsx watch`
 - `npm test`: `tsc --noEmit`, then `node --import tsx --test 'test/**/*.test.ts'`. Must be green and output must stay clean.
 - `npm run db:generate`: run after every change to `src/db/schema.ts`; commit the generated files in `drizzle/`. Migrations are applied automatically on start.
-- Docker: `docker compose up -d --build` (single `app` service, SQLite in the `data` volume at `/data`).
+- Docker: `docker compose up -d --build --wait` (single `app` service, project name fixed to `file-exchanger`, `restart: always`, health check on `/api/config`, SQLite in the `data` volume at `/data`). Test a second copy under another project name and port (`APP_PORT=3490 docker compose -p fx-verify ...`), never with `down -v` on `file-exchanger`.
 
 ## Layout
 

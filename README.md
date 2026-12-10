@@ -15,12 +15,26 @@ Stack: Node 22, TypeScript (run with `tsx`), Express 5, SQLite (`better-sqlite3`
 
 ```
 cp .env.example .env     # optional, see Configuration
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
+
+`--wait` returns once the container reports healthy (its health check asks `/api/config`). The container restarts always: after a crash, after a Docker restart and after a reboot of the host, as long as the Docker service starts at boot (`sudo systemctl enable docker` on most Linux systems).
 
 The app listens on http://localhost:3000 (change the host port with `APP_PORT`, not `PORT`: inside the container the app always listens on 3000). The port is published on `127.0.0.1` only, so it is not reachable from other machines; see [Running behind a reverse proxy or tunnel](#running-behind-a-reverse-proxy-or-tunnel). The database and uploaded files live in the `data` volume, mounted at `/data` in the container. There is no separate database service.
 
 For anything public, set `APP_SECRET` (`openssl rand -hex 32`) and `BASE_URL` in `.env`, see the next sections.
+
+The compose file fixes the project name to `file-exchanger`, so the volume is always `file-exchanger_data`, whatever the folder is called. To run a second copy on the same host (for testing), give it its own project name and port: `APP_PORT=3490 docker compose -p fx-test up -d --build --wait`.
+
+### Updating
+
+```
+git pull && docker compose up -d --build --wait
+```
+
+This rebuilds the image and replaces the container; the `data` volume, and with it every stored file and account, is kept.
+
+**Warning:** `docker compose down -v` deletes the `data` volume, that is every stored file and every account. `docker compose down` (without `-v`) only removes the container.
 
 ## Local development
 
