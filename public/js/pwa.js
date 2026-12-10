@@ -12,14 +12,23 @@ const SHARE_KEY = 'pending';
 export function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   const sw = navigator.serviceWorker;
-  // a new version took over a page that already had a worker: its scripts are now older than the server's
-  if (sw.controller) sw.addEventListener('controllerchange', showUpdated, { once: true });
+  // A new worker took over: this page's scripts are older than the server's. The one exception is the very
+  // first worker claiming a page that had none, which is the same version the page already runs.
+  let hadController = Boolean(sw.controller);
+  sw.addEventListener('controllerchange', () => {
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    showUpdated();
+  });
   sw.register('/sw.js', { scope: '/' }).catch(() => {
     // no offline support, the app works as before
   });
 }
 
 function showUpdated() {
+  if ($('update-notice')) return;
   const item = h(
     'li',
     { className: 'notice', id: 'update-notice' },

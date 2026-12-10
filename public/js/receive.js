@@ -22,7 +22,7 @@ export function normalizeKey(input, length) {
 
 export function init(ctx) {
   app = ctx;
-  $('key-input').maxLength = app.config.keyLength + 1; // room for one separator, as in K7P-X3M
+  refreshConfig();
   $('key-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const key = normalizeKey($('key-input').value, app.config.keyLength);
@@ -48,6 +48,11 @@ export function init(ctx) {
       $('unlock-password').select();
     }
   });
+}
+
+/** Applies `app.config` (again after it was reloaded). */
+export function refreshConfig() {
+  $('key-input').maxLength = app.config.keyLength + 1; // room for one separator, as in K7P-X3M
 }
 
 function resetReceive() {
