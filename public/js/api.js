@@ -84,8 +84,7 @@ export function zipUrl(key, grant) {
 }
 
 const FRIENDLY = {
-  // fetch failing outright almost always means no connection (navigator.onLine is not reliable enough to tell)
-  network: 'You seem to be offline: the server could not be reached. Check your connection and try again.',
+  network: 'Could not reach the server. Check your connection and try again.',
   rate_limited: 'Too many requests right now. Please wait a few minutes and try again.',
   storage_full: 'The server is out of storage space right now. Please try again later.',
   too_many_uploads: 'You already have uploads in progress. Let them finish and try again.',
@@ -101,6 +100,11 @@ const FRIENDLY = {
 
 /** A message for people, from any error thrown by the API helpers. */
 export function friendlyError(err) {
+  // navigator.onLine is trusted only when false: true just means some network is up (the server may be
+  // restarting, or a proxy may have cut the request)
+  if (err instanceof ApiError && err.code === 'network' && globalThis.navigator?.onLine === false) {
+    return 'You are offline. Connect to the internet and try again.';
+  }
   if (err instanceof ApiError) return FRIENDLY[err.code] ?? err.message;
   return err && err.message ? err.message : 'Something went wrong.';
 }

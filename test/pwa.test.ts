@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ApiError, friendlyError } from '../public/js/api.js';
 import { makeTestApp, type TestApp } from './helpers.ts';
 
 const publicDir = fileURLToPath(new URL('../public', import.meta.url));
@@ -126,6 +128,42 @@ describe('installable app', () => {
     await res.arrayBuffer();
   });
 
+  it('a share target POST without the service worker does not read the body: 303, then the connection closes', async () => {
+    const port = Number(new URL(t.base).port);
+    const socket = net.connect(port, '127.0.0.1');
+    socket.setNoDelay(true);
+    let received = '';
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    socket.on('data', (d) => (received += d.toString('latin1')));
+    socket.on('error', () => {}); // a reset after the answer is fine
+    await new Promise<void>((resolve) => socket.once('connect', () => resolve()));
+    // announces 1 GB, sends 64 KiB and then nothing: a server that drains the body would wait forever
+    socket.write(
+      'POST /share-target HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 1000000000\r\n\r\n',
+    );
+    socket.write(Buffer.alloc(64 * 1024, 0x61));
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => (timer = setTimeout(() => resolve('timeout'), 5000)));
+    const outcome = await Promise.race([closed.then(() => 'closed' as const), timeout]);
+    clearTimeout(timer);
+    socket.destroy();
+    assert.equal(outcome, 'closed', 'the server kept the connection open to read the body');
+    assert.match(received, /^HTTP\/1\.1 303 /);
+    assert.match(received, /\r\nlocation: \/\r\n/i);
+  });
+
+  it('share target POSTs without the service worker are rate limited', async () => {
+    const limited = await makeTestApp({ rateLimits: { lookup: 2 } });
+    try {
+      const post = () => fetch(`${limited.base}/share-target`, { method: 'POST', body: new FormData(), redirect: 'manual' });
+      assert.equal((await post()).status, 303);
+      assert.equal((await post()).status, 303);
+      assert.equal((await post()).status, 429);
+    } finally {
+      await limited.close();
+    }
+  });
+
   it('the CSP allows the manifest, the worker and images from this origin only', async () => {
     const csp = (await fetch(`${t.base}/`)).headers.get('content-security-policy') ?? '';
     const directives = new Map(csp.split(/;\s*/).map((d) => [d.split(' ')[0], d.split(' ').slice(1).join(' ')]));
@@ -174,10 +212,33 @@ describe('service worker precache', () => {
   it('never handles API, downloads, signaling, Range or non-GET requests', () => {
     // the fetch handler bails out for these before any respondWith; the e2e tests check the behaviour
     const handler = swSource.slice(swSource.indexOf("addEventListener('fetch'"));
-    const firstRespond = handler.indexOf('respondWith(navigate');
+    const firstRespond = handler.indexOf("request.mode === 'navigate'");
     for (const guard of ["request.method !== 'GET'", "headers.has('range')", "startsWith('/api/')", "=== '/ws'"]) {
       const at = handler.indexOf(guard);
       assert.ok(at >= 0 && at < firstRespond, guard);
+    }
+  });
+});
+
+describe('network error text', () => {
+  const withOnLine = (onLine: boolean | undefined, fn: () => void) => {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', { value: onLine === undefined ? undefined : { onLine }, configurable: true });
+    try {
+      fn();
+    } finally {
+      if (saved) Object.defineProperty(globalThis, 'navigator', saved);
+    }
+  };
+  const network = new ApiError(0, 'network', 'raw');
+
+  it('says the device is offline only when the browser reports offline', () => {
+    withOnLine(false, () => assert.match(friendlyError(network), /^You are offline\b/));
+  });
+
+  it('is neutral otherwise: the server may be restarting or a proxy may have cut the request', () => {
+    for (const onLine of [true, undefined]) {
+      withOnLine(onLine, () => assert.equal(friendlyError(network), 'Could not reach the server. Check your connection and try again.'));
     }
   });
 });
