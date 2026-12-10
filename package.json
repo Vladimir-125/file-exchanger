@@ -6,7 +6,8 @@
     "start": "tsx src/server.ts",
     "test": "tsc --noEmit && node --import tsx --test 'test/**/*.test.ts'",
     "dev": "tsx watch src/server.ts",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "test:e2e": "node --import tsx --test 'test/e2e/**/*.e2e.ts'"
   },
   "keywords": [],
   "author": "",
@@ -38,6 +39,7 @@
     "@types/proxy-addr": "^2.0.3",
     "@types/ws": "^8.18.2",
     "drizzle-kit": "^0.31.11",
+    "playwright-core": "^1.65.2",
     "typescript": "^7.0.2"
   },
   "type": "module"
