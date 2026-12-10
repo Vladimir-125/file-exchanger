@@ -1,7 +1,7 @@
 // Receive view (stored transfers, password unlock) and the direct receiver.
 
 import { api, fileUrl, friendlyError, zipUrl } from './api.js';
-import { createPeer, folderSink, joinOutcome, MEMORY_LIMIT, memorySink, openSignaling, receiveFiles, RefusedError, SaveError, wsUrl } from './direct.js';
+import { createPeer, folderSink, holdUntilSenderLeaves, joinOutcome, MEMORY_LIMIT, memorySink, openSignaling, receiveFiles, RefusedError, SaveError, wsUrl } from './direct.js';
 import { $, countdown, fileRow, h, onLeave, progress, setText, showView } from './ui.js';
 import { formatBytes } from './upload.js';
 
@@ -308,7 +308,7 @@ function receiveDirect(key, sig, iceServers) {
           phase = 'done';
           unguard();
           setText('direct-status', folderUsed ? 'All files were saved to the folder.' : 'All files received. Save them before leaving this page.');
-          sig.close();
+          holdUntilSenderLeaves(sig); // closing now could let peer-left reach the sender before the ack
         },
         (err) => {
           if (err instanceof RefusedError) return refused();

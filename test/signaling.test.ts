@@ -7,6 +7,7 @@ import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import { transfers } from '../src/db/schema.ts';
 import { createSignaling } from '../src/realtime/signaling.ts';
+import { holdUntilSenderLeaves, openSignaling, receiveFiles, sendFiles } from '../public/js/direct.js';
 import { makeTestApp, postJson, type TestApp } from './helpers.ts';
 
 const KEY_RE = /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$/;
@@ -613,4 +614,65 @@ test('a signal relays its data verbatim and nothing else', async (t) => {
   const data = { description: { type: 'offer', sdp: 'v=0\r\n' }, nested: [1, null, 'x'] };
   sender.send({ type: 'signal', data, key: 'IGNORED', extra: true });
   assert.deepEqual(await r.next('signal'), { type: 'signal', data });
+});
+
+/** Two fake data channels wired to each other; frames the receiver sends wait while `hold` says so. */
+function heldChannelPair(hold: (data: unknown) => boolean) {
+  const make = () => ({
+    binaryType: 'blob',
+    bufferedAmount: 0,
+    bufferedAmountLowThreshold: 0,
+    onmessage: null as ((e: { data: unknown }) => void) | null,
+    send(_data: unknown) {},
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const tx = make();
+  const rx = make();
+  const held: unknown[] = [];
+  const deliver = (to: typeof tx, data: unknown) => queueMicrotask(() => to.onmessage?.({ data }));
+  tx.send = (data) => deliver(rx, typeof data === 'string' ? data : (data as ArrayBuffer).slice(0));
+  rx.send = (data) => (hold(data) ? held.push(data) : deliver(tx, data));
+  return { tx, rx, release: () => held.splice(0).forEach((data) => deliver(tx, data)) };
+}
+
+test('a receiver with every file keeps its socket until the sender leaves, so peer-left never overtakes the ack', async (t) => {
+  const a = await app(t);
+  const { sender, key } = await host(t, a);
+  class Tracked extends WebSocket {
+    static last: Tracked;
+    constructor(url: string) {
+      super(url);
+      Tracked.last = this;
+    }
+  }
+  let onJoined = () => {};
+  const joined = new Promise<void>((resolve) => (onJoined = resolve));
+  const sig = openSignaling(a.base.replace('http', 'ws') + '/ws', (m) => m.type === 'joined' && onJoined(), Tracked);
+  const receiverWs = Tracked.last;
+  t.after(() => receiverWs.terminate());
+  const receiverClosed = new Promise<void>((resolve) => receiverWs.once('close', () => resolve()));
+  sig.sendWhenOpen({ type: 'join', key });
+  await joined;
+  await sender.next('peer-joined');
+
+  // every file is in, but the receiver's ack is still in flight on the data channel (a slow link)
+  const { tx, rx, release } = heldChannelPair((data) => typeof data === 'string' && JSON.parse(data).t === 'ack');
+  const bytes = new Uint8Array(100 * 1024).map((_, i) => i % 251);
+  const sending = sendFiles(tx, [new File([bytes], 'a.bin')]);
+  assert.equal((await receiveFiles(rx)).length, 1);
+  holdUntilSenderLeaves(sig); // what the receiver page does once every file is in
+
+  assert.equal(receiverWs.readyState, WebSocket.OPEN, 'the receiver keeps its signaling socket');
+  sender.send({ type: 'signal', data: { candidate: 'late' } }); // a finished receiver ignores it
+  await flush(sender);
+  assert.equal(receiverWs.readyState, WebSocket.OPEN);
+  assert.ok(!sender.received.some((m) => m.type === 'peer-left'), 'the sender is not told the receiver left');
+
+  release();
+  await sending; // the sender has its ack and is done: it leaves first, then the receiver closes
+  sender.ws.close();
+  await receiverClosed;
+  assert.equal(a.signaling.isLive(key), false);
+  assert.ok(!sender.received.some((m) => m.type === 'peer-left'));
 });

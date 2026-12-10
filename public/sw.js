@@ -11,7 +11,7 @@
 // - Never touched: /api/* (file and zip downloads included), /ws, other origins, anything but GET (except
 //   the share target POST), and requests with a Range header. Those go straight to the network.
 
-const VERSION = 'acaa5c5eb2';
+const VERSION = '0a0252805f';
 const CACHE = `fx-shell-${VERSION}`;
 const SHELL = [
   '/',

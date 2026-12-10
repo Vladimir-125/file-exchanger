@@ -438,6 +438,20 @@ export function openSignaling(url, onMessage, WS = globalThis.WebSocket) {
 }
 
 /**
+ * The receiver's signaling socket once every file is in. The sender learns that the transfer
+ * finished from the `ack` on the data channel. A receiver that closed its socket right away would
+ * make the hub send the sender `peer-left`, which can arrive before the ack and makes the sender
+ * drop a finished transfer. So the socket stays open (late signals are ignored) until the hub says
+ * anything else, normally `peer-left` once the sender is done, and closes then. Leaving the page
+ * still closes it.
+ */
+export function holdUntilSenderLeaves(sig) {
+  sig.onMessage = (msg) => {
+    if (msg.type !== 'signal') sig.close();
+  };
+}
+
+/**
  * One WebRTC peer connection carrying a single ordered data channel. The initiator (sender) makes
  * the channel and the offer; the other side gets the channel through onChannel.
  * Feed every relayed `signal` payload to handleSignal.
