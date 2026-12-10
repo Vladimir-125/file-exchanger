@@ -94,6 +94,7 @@ async function start() {
     if (!config) {
       showView('send');
       setText('send-error', `File Exchanger could not load: ${friendlyError(err)}`);
+      await dropShared();
       return;
     }
     // the page came from the service worker's cache: open it with the last config, signed out
@@ -110,15 +111,34 @@ async function start() {
   await addShared();
 }
 
-/** Files shared from another app (share target): into the Send list, as if picked. */
-async function addShared() {
+/** The share flag of the URL (`1`, or `failed` when the worker could not keep the files), removed from it. */
+function takeShareFlag() {
   const params = new URLSearchParams(location.search);
-  if (!params.has('shared')) return;
+  const flag = params.get('shared');
+  if (flag === null) return null;
   params.delete('shared');
   const query = params.toString();
   history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + location.hash);
+  return flag;
+}
+
+/** Files shared from another app (share target): into the Send list, as if picked. */
+async function addShared() {
+  const flag = takeShareFlag();
+  if (flag === null) return;
   const files = await takeSharedFiles();
   if (files.length > 0) send.addFiles(files);
+  if (flag === 'failed') setText('send-error', 'The shared files could not be received. Please share them again.');
+}
+
+/** The app could not start: shared files cannot be added, so they are dropped, and the person told. */
+async function dropShared() {
+  const flag = takeShareFlag();
+  if (flag === null) return;
+  await takeSharedFiles();
+  const before = $('send-error').textContent.trim();
+  const sentence = /[.!?]$/.test(before) ? before : `${before}.`;
+  setText('send-error', `${sentence} The shared files could not be added. Please share them again.`);
 }
 
 /** Back online after an offline start: the real config and the signed-in user. */
@@ -132,7 +152,11 @@ async function reconnect() {
   offline = false;
   clearInterval(reconnectTimer);
   showOffline();
+  send.refreshConfig();
+  receive.refreshConfig();
   app.setUser(app.user);
+  // the Account view was drawn signed out; draw it again for whoever the server says is signed in
+  if (location.pathname.replace(/\/+$/, '') === '/account') account.show();
 }
 
 registerServiceWorker();

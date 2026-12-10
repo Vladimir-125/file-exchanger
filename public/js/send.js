@@ -15,12 +15,7 @@ let running = 0; // uploads in flight (plain or fallback): leaving the page woul
 
 export function init(ctx) {
   app = ctx;
-  const { maxFilesPerTransfer, maxFileBytes, maxTransferBytes, transferTtlMs } = app.config;
-  setText(
-    'limits',
-    `Up to ${maxFilesPerTransfer} files, ${formatBytes(maxFileBytes)} each, ${formatBytes(maxTransferBytes)} in total. ` +
-      `Uploads are kept for ${formatTtl(transferTtlMs)}.`,
-  );
+  refreshConfig();
 
   const input = $('file-input');
   input.addEventListener('change', () => {
@@ -56,6 +51,16 @@ export function init(ctx) {
     e.returnValue = ''; // older browsers need it to show the prompt
   });
   refreshUser();
+}
+
+/** Shows the limits of `app.config` (again after it was reloaded). */
+export function refreshConfig() {
+  const { maxFilesPerTransfer, maxFileBytes, maxTransferBytes, transferTtlMs } = app.config;
+  setText(
+    'limits',
+    `Up to ${maxFilesPerTransfer} files, ${formatBytes(maxFileBytes)} each, ${formatBytes(maxTransferBytes)} in total. ` +
+      `Uploads are kept for ${formatTtl(transferTtlMs)}.`,
+  );
 }
 
 /** Counts an upload as running until `promise` settles. */
