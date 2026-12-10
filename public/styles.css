@@ -64,6 +64,7 @@
 
 html {
   -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 80px; /* focused fields stay clear of the sticky top bar */
 }
 
 body {
@@ -556,7 +557,7 @@ label {
   border-color: var(--accent);
 }
 
-.drop:focus-within {
+.drop:has(:focus-visible) {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
@@ -639,7 +640,7 @@ label {
 .mode-hint {
   margin: 8px 2px 0;
   color: var(--muted);
-  font-size: 0.84rem;
+  font-size: 0.875rem;
   line-height: 1.45;
 }
 
@@ -840,18 +841,25 @@ label {
 
 .share {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 20px;
 }
 
 .share .url {
-  flex: 1 1 auto;
-  font-size: 0.92rem;
+  flex: 1 1 0;
+  font-size: 1rem; /* under 16px, iOS zooms in on focus */
   color: var(--muted);
 }
 
 .share .btn {
   flex: 0 0 auto;
+}
+
+@media (max-width: 399px) {
+  .share .btn {
+    flex: 1 1 100%;
+  }
 }
 
 #copy-status,
@@ -1033,6 +1041,7 @@ progress::-moz-progress-bar {
 }
 
 .link-btn {
+  position: relative;
   padding: 0;
   border: 0;
   background: none;
@@ -1093,6 +1102,94 @@ progress::-moz-progress-bar {
   margin: 0;
 }
 
+/* compact file rows on narrow screens: one line per file */
+@media (max-width: 599px) {
+  #send-files li {
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-height: 48px;
+    padding: 2px 2px 2px 44px;
+  }
+
+  #send-files li::before {
+    left: 8px;
+    width: 28px;
+    height: 28px;
+    margin-top: -14px;
+    border-radius: 8px;
+  }
+
+  #send-files li::after {
+    left: 14px;
+    width: 16px;
+  }
+
+  #send-files .name {
+    flex: 1 1 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 0.9rem;
+  }
+
+  /* Remove: a compact x; its accessible name comes from aria-label */
+  #send-files .btn.small-btn {
+    width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 0;
+  }
+
+  #send-files .btn.small-btn::before {
+    content: "\00d7" / "";
+    font-size: 1.5rem;
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  #send-files .btn.small-btn:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    color: var(--error);
+  }
+}
+
+/* touch screens: every control gets at least a 44px tap area */
+@media (pointer: coarse) {
+  .topbar-inner {
+    padding-block: 8px;
+  }
+
+  .brand {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .nav {
+    gap: 4px;
+    padding: 3px;
+  }
+
+  .nav a,
+  .btn.small-btn {
+    min-height: 44px;
+  }
+
+  /* inline text links keep their layout; an invisible box widens the tap area */
+  .link-btn::after,
+  .hint a::after {
+    content: "";
+    position: absolute;
+    inset: -14px -6px;
+  }
+
+  .hint a {
+    position: relative;
+  }
+}
+
 /* wider screens */
 @media (min-width: 600px) {
   main {
@@ -1126,6 +1223,38 @@ progress::-moz-progress-bar {
 
   .qr {
     margin: 0;
+  }
+}
+
+/* short screens (landscape phones): the top bar scrolls away and headings tighten */
+@media (max-height: 500px) {
+  html {
+    scroll-padding-top: 12px;
+  }
+
+  .topbar {
+    position: static;
+  }
+
+  .topbar-inner {
+    padding-block: 4px;
+  }
+
+  main {
+    padding-top: 12px;
+  }
+
+  .page-head {
+    margin: 0 0 12px;
+  }
+
+  .page-head .head-badge {
+    display: none;
+  }
+
+  .page-head h1 {
+    margin-bottom: 2px;
+    font-size: 1.5rem;
   }
 }
 
