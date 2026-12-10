@@ -17,7 +17,8 @@ import type { TransferService } from './services/transfers.ts';
 export type Deps = { config: Config; db: Db; mailer: Mailer; now: () => number; transfers: TransferService };
 
 const publicDir = fileURLToPath(new URL('../public', import.meta.url));
-const KEY_PATH = /^[A-Za-z0-9-]{4,16}$/;
+// a pattern, not '/:key': nothing is decoded, so a malformed escape is a plain 404 like any other non-key path
+const KEY_PATH = /^\/[A-Za-z0-9-]{4,16}\/?$/;
 
 /**
  * Everything comes from this origin. QR codes are data: images, received direct files blob: URLs.
@@ -67,8 +68,7 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
   app.use(auth.confirm);
 
   app.use(express.static(publicDir));
-  app.get('/:key', (req, res, next) => {
-    if (!KEY_PATH.test(String(req.params.key))) return next();
+  app.get(KEY_PATH, (_req, res) => {
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 

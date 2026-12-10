@@ -56,8 +56,10 @@ export function authRouters(deps: Deps, limits: RateLimits, indexHtml: string): 
   });
 
   const confirm = Router();
-  // the page only shows a password form; nothing is confirmed until the form posts, so link scanners do nothing
-  confirm.get('/confirm/:token', (_req, res) => {
+  // the page only shows a password form; nothing is confirmed until the form posts, so link scanners do nothing.
+  // A pattern, not '/confirm/:token': the token is never decoded here, so a malformed escape still serves the page
+  // and the page itself reports the invalid link.
+  confirm.get(/^\/confirm\/[^/]+\/?$/, (_req, res) => {
     res.sendFile(indexHtml);
   });
   return { api, confirm };
