@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
@@ -59,7 +58,7 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
 
   // JSON parsing is applied per route (not globally) so routers can take raw bodies.
   // To add a router: one more entry in `api`.
-  const auth = authRouters(deps, limits, path.join(publicDir, 'index.html'));
+  const auth = authRouters(deps, limits, publicDir);
   const api = [configRouter(deps), auth.api, meRouter(deps), transfersRouter(deps, limits)];
   app.use('/api', ...api);
   app.use('/api', (_req, res) => {
@@ -69,7 +68,8 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
 
   app.use(express.static(publicDir));
   app.get(KEY_PATH, (_req, res) => {
-    res.sendFile(path.join(publicDir, 'index.html'));
+    // root, not an absolute path: only the file name is checked for dot segments, so the app runs from any folder
+    res.sendFile('index.html', { root: publicDir });
   });
 
   app.use(errorMiddleware);
