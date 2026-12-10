@@ -8,6 +8,11 @@
   <meta name="theme-color" content="#0b0d18" media="(prefers-color-scheme: dark)">
   <title>File Exchanger</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="File Exchanger">
   <link rel="stylesheet" href="/styles.css">
   <script src="/vendor/qrcode.min.js" defer></script>
   <script type="module" src="/js/main.js"></script>
@@ -45,6 +50,7 @@
   </header>
 
   <main id="main">
+    <p id="offline-notice" class="notice offline-notice" role="status" hidden>You seem to be offline. Files cannot be sent or received until the connection is back.</p>
     <!-- uploads that finished after their view was left (filled by send.js) -->
     <ul id="upload-notices" class="notices" aria-label="Finished uploads" aria-live="polite"></ul>
 
@@ -278,6 +284,8 @@
 
   <footer class="footer">
     <p><svg aria-hidden="true"><use href="#i-clock"/></svg>Files are deleted automatically when they expire. No ads, no trackers.</p>
+    <!-- shown only when the browser offers installing (public/js/pwa.js) -->
+    <div class="install-row"><button id="btn-install" type="button" class="btn small-btn" hidden><svg aria-hidden="true"><use href="#i-download"/></svg>Install app</button></div>
   </footer>
 </body>
 </html>
