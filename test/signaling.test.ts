@@ -561,3 +561,56 @@ test('the message budget refills with the window', async (t) => {
   assert.equal(c.ws.readyState, c.ws.OPEN);
   assert.ok(c.received.every((m) => m.code === 'bad_message'));
 });
+
+test('with one trusted hop, spoofed X-Forwarded-For entries in front do not dodge the host limit', async (t) => {
+  const a = await app(t, { configEnv: { TRUST_PROXY: '1', BASE_URL: 'http://files.test' }, rateLimits: { ws: 1 } });
+  // the proxy appends the real client address; anything before it is whatever the client sent
+  (await connect(t, a, { 'x-forwarded-for': '203.0.113.1, 198.51.100.7' })).send({ type: 'host' });
+  const spoofed = await connect(t, a, { 'x-forwarded-for': '203.0.113.2, 198.51.100.7' });
+  spoofed.send({ type: 'host' });
+  assert.equal((await spoofed.next('error')).code, 'rate_limited');
+});
+
+test('TRUST_PROXY as a subnet list trusts only those proxies', async (t) => {
+  const a = await app(t, { configEnv: { TRUST_PROXY: 'loopback', BASE_URL: 'http://files.test' }, rateLimits: { ws: 1 } });
+  (await connect(t, a, { 'x-forwarded-for': '198.51.100.1' })).send({ type: 'host' });
+  const other = await connect(t, a, { 'x-forwarded-for': '198.51.100.2' });
+  other.send({ type: 'host' });
+  await other.next('hosted'); // a different client behind the loopback proxy
+  const same = await connect(t, a, { 'x-forwarded-for': '203.0.113.5, 198.51.100.1' });
+  same.send({ type: 'host' });
+  assert.equal((await same.next('error')).code, 'rate_limited');
+});
+
+test('a join on a key whose sender left is not-found and counts as a miss', async (t) => {
+  const a = await app(t, { rateLimits: { miss: 1 } });
+  const { sender, key } = await host(t, a);
+  sender.ws.close();
+  await sender.closed;
+  const r = await connect(t, a);
+  r.send({ type: 'join', key });
+  await r.next('not-found');
+  r.send({ type: 'join', key });
+  assert.equal((await r.next('error')).code, 'rate_limited');
+  await r.closed;
+});
+
+test('join keys are matched case-insensitively and with separators', async (t) => {
+  const a = await app(t);
+  const { sender, key } = await host(t, a);
+  const r = await connect(t, a);
+  r.send({ type: 'join', key: `${key.slice(0, 3).toLowerCase()}-${key.slice(3)}` });
+  await r.next('joined');
+  await sender.next('peer-joined');
+});
+
+test('a signal relays its data verbatim and nothing else', async (t) => {
+  const a = await app(t);
+  const { sender, key } = await host(t, a);
+  const r = await connect(t, a);
+  r.send({ type: 'join', key });
+  await r.next('joined');
+  const data = { description: { type: 'offer', sdp: 'v=0\r\n' }, nested: [1, null, 'x'] };
+  sender.send({ type: 'signal', data, key: 'IGNORED', extra: true });
+  assert.deepEqual(await r.next('signal'), { type: 'signal', data });
+});
