@@ -135,7 +135,8 @@ export function refreshUser() {
   renderSelection();
 }
 
-function addFiles(list) {
+/** Adds files to the selection, from the picker, a drop or the share target. */
+export function addFiles(list) {
   for (const f of Array.from(list)) {
     const dup = selected.some((s) => s.name === f.name && s.size === f.size && s.lastModified === f.lastModified);
     if (!dup) selected.push(f);

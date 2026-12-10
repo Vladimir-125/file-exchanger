@@ -1100,6 +1100,18 @@ progress::-moz-progress-bar {
   text-align: center;
 }
 
+.install-row {
+  margin-top: 12px;
+}
+
+.install-row:has(> [hidden]) {
+  display: none;
+}
+
+.offline-notice {
+  margin: 0 0 16px;
+}
+
 .footer p {
   display: inline-flex;
   align-items: center;

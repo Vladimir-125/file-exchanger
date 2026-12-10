@@ -84,7 +84,8 @@ export function zipUrl(key, grant) {
 }
 
 const FRIENDLY = {
-  network: 'Could not reach the server. Check your connection.',
+  // fetch failing outright almost always means no connection (navigator.onLine is not reliable enough to tell)
+  network: 'You seem to be offline: the server could not be reached. Check your connection and try again.',
   rate_limited: 'Too many requests right now. Please wait a few minutes and try again.',
   storage_full: 'The server is out of storage space right now. Please try again later.',
   too_many_uploads: 'You already have uploads in progress. Let them finish and try again.',
