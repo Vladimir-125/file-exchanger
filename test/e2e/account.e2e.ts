@@ -67,6 +67,7 @@ e2eSuite('account', (h) => {
     await page.click('#confirm-form button[type="submit"]');
     await waitText(page, '#confirm-error', 'This link is invalid, expired or already used.');
     assert.equal(await page.isHidden('#confirm-form'), true);
+    assert.equal(await page.isVisible('#confirm-error'), true, 'the message is visible');
 
     await open(page, h, '/account');
     await page.click('#btn-logout');
@@ -95,6 +96,7 @@ e2eSuite('account', (h) => {
     await page.waitForFunction(() => !document.getElementById('main')!.hasAttribute('aria-busy'));
     await waitText(page, '#confirm-error', 'This link is invalid');
     assert.equal(await page.isHidden('#confirm-form'), true);
+    assert.equal(await page.isVisible('#confirm-error'), true, 'the message is visible');
   });
 
   test('my transfers lists an upload; delete removes it', async () => {
