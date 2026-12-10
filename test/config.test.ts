@@ -132,7 +132,7 @@ test('numeric settings refuse junk, out-of-range and fractional values', () => {
     { CHUNK_MB: '95.01' },
     { UPLOAD_ABANDON_MINUTES: '0' },
   ]) {
-    assert.throws(() => cfg(env), undefined, JSON.stringify(env));
+    assert.throws(() => cfg(env), Error, JSON.stringify(env));
   }
   // empty means the default, as in a copied .env.example
   assert.equal(cfg({ PORT: '', CHUNK_MB: '' }).port, 3000);
