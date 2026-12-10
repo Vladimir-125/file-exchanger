@@ -33,7 +33,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="/" data-nav="/">
-        <span class="brand-mark"><svg><use href="#i-logo"/></svg></span>
+        <span class="brand-mark"><svg aria-hidden="true"><use href="#i-logo"/></svg></span>
         <span class="brand-name">File Exchanger</span>
       </a>
       <nav class="nav" aria-label="Main">
@@ -218,8 +218,8 @@
           <input id="confirm-password" type="password" autocomplete="current-password" maxlength="200" required>
         </div>
         <button type="submit" class="btn primary block">Confirm account</button>
-        <p id="confirm-error" class="error" role="alert"></p>
       </form>
+      <p id="confirm-error" class="error narrow" role="alert"></p>
     </section>
 
     <!-- Account -->

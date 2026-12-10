@@ -110,9 +110,9 @@ export async function waitView(page: Page, name: string): Promise<void> {
   await page.locator(`#view-${name}`).waitFor({ state: 'visible' });
 }
 
-/** Waits until the element's text matches. */
+/** Waits until the element is visible and its text matches. */
 export async function waitText(page: Page, selector: string, text: RegExp | string): Promise<void> {
-  await page.locator(selector).filter({ hasText: text }).waitFor({ state: 'attached' });
+  await page.locator(selector).filter({ hasText: text }).waitFor({ state: 'visible' });
 }
 
 export const text = async (page: Page, selector: string) => ((await page.locator(selector).textContent()) ?? '').trim();

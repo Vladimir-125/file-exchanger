@@ -335,6 +335,11 @@ h2 {
   margin-inline: auto;
 }
 
+.error.narrow {
+  max-width: 440px;
+  margin-inline: auto;
+}
+
 .panel > :first-child {
   margin-top: 0;
 }
