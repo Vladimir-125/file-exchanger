@@ -67,6 +67,7 @@ export function openSignaling(
   sendWhenOpen(msg: object): void;
   close(): void;
 };
+export function holdUntilSenderLeaves(sig: { onMessage: (msg: { type: string; [k: string]: unknown }) => void; close(): void }): void;
 export function createPeer(opts: {
   iceServers?: unknown[];
   initiator: boolean;
