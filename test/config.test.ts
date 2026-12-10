@@ -116,3 +116,35 @@ test('BASE_URL must be an http(s) URL', () => {
   assert.throws(() => cfg({ BASE_URL: 'files.example.com' }), /BASE_URL/);
   assert.throws(() => cfg({ BASE_URL: 'ftp://files.example.com' }), /BASE_URL/);
 });
+
+test('numeric settings refuse junk, out-of-range and fractional values', () => {
+  for (const env of [
+    { PORT: '70000' },
+    { PORT: '-1' },
+    { PORT: '80.5' },
+    { PORT: 'http' },
+    { MAX_FILE_MB: 'lots' },
+    { MAX_FILE_MB: '0' },
+    { MAX_FILES_PER_TRANSFER: '0' },
+    { MAX_FILES_PER_TRANSFER: '2.5' },
+    { TRANSFER_TTL_HOURS: 'Infinity' },
+    { STORAGE_CAP_GB: '-1' },
+    { CHUNK_MB: '95.01' },
+    { UPLOAD_ABANDON_MINUTES: '0' },
+  ]) {
+    assert.throws(() => cfg(env), undefined, JSON.stringify(env));
+  }
+  // empty means the default, as in a copied .env.example
+  assert.equal(cfg({ PORT: '', CHUNK_MB: '' }).port, 3000);
+  assert.equal(cfg({ CHUNK_MB: '95' }).chunkBytes, 95 * 2 ** 20);
+  assert.equal(cfg({ TRANSFER_TTL_HOURS: '0.5' }).transferTtlMs, 1800e3);
+});
+
+test('optional mail and TURN settings', () => {
+  const c = cfg({ SMTP_URL: 'smtp://mail.test:25', MAIL_FROM: 'Files <f@x.test>', TURN_URL: 'turn:x', TURN_USERNAME: '' });
+  assert.equal(c.smtpUrl, 'smtp://mail.test:25');
+  assert.equal(c.mailFrom, 'Files <f@x.test>');
+  assert.deepEqual(c.iceServers[1], { urls: 'turn:x' }); // empty credentials are left out
+  assert.equal(cfg({ SMTP_URL: '' }).smtpUrl, null);
+  assert.equal(cfg().mailFrom, 'File Exchanger <no-reply@localhost>');
+});
