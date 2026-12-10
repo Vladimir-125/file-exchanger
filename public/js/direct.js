@@ -22,6 +22,9 @@ export const BUFFER_HIGH = 1024 * 1024; // pause sending above this, resume on b
 const READ_BYTES = 16 * CHUNK_BYTES; // read the file in larger blocks than it is sent
 export const CREDIT_BYTES = 8 * 1024 * 1024; // the receiver credits the sender after writing this much
 export const WINDOW_BYTES = 32 * 1024 * 1024; // the most the sender keeps uncredited (sent, not yet written)
+// how long a finished receiver keeps its signaling socket for the sender to get the ack and leave;
+// an ack on an open channel takes milliseconds, this only bounds a channel that stalled silently
+export const ACK_GRACE_MS = 5_000;
 
 export function encodeHeader({ name, size, mime }) {
   return JSON.stringify({ t: 'file', name, size, mime: mime || '' });
@@ -443,11 +446,16 @@ export function openSignaling(url, onMessage, WS = globalThis.WebSocket) {
  * make the hub send the sender `peer-left`, which can arrive before the ack and makes the sender
  * drop a finished transfer. So the socket stays open (late signals are ignored) until the hub says
  * anything else, normally `peer-left` once the sender is done, and closes then. Leaving the page
- * still closes it.
+ * still closes it. After `graceMs` it closes anyway: an ack lost on a channel that stalls without
+ * closing would otherwise leave the sender waiting forever, since the hub never expires a paired
+ * room; the close sends the sender `peer-left`, which resets it.
  */
-export function holdUntilSenderLeaves(sig) {
+export function holdUntilSenderLeaves(sig, graceMs = ACK_GRACE_MS) {
+  const timer = setTimeout(() => sig.close(), graceMs);
   sig.onMessage = (msg) => {
-    if (msg.type !== 'signal') sig.close();
+    if (msg.type === 'signal') return;
+    clearTimeout(timer);
+    sig.close();
   };
 }
 

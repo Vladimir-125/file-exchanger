@@ -67,7 +67,12 @@ export function openSignaling(
   sendWhenOpen(msg: object): void;
   close(): void;
 };
-export function holdUntilSenderLeaves(sig: { onMessage: (msg: { type: string; [k: string]: unknown }) => void; close(): void }): void;
+/** How long a finished receiver keeps its signaling socket for the sender to leave first. */
+export const ACK_GRACE_MS: number;
+export function holdUntilSenderLeaves(
+  sig: { onMessage: (msg: { type: string; [k: string]: unknown }) => void; close(): void },
+  graceMs?: number,
+): void;
 export function createPeer(opts: {
   iceServers?: unknown[];
   initiator: boolean;

@@ -636,7 +636,11 @@ function heldChannelPair(hold: (data: unknown) => boolean) {
   return { tx, rx, release: () => held.splice(0).forEach((data) => deliver(tx, data)) };
 }
 
-test('a receiver with every file keeps its socket until the sender leaves, so peer-left never overtakes the ack', async (t) => {
+/**
+ * A hosted key with a receiver joined through openSignaling (as the page does) that has received
+ * one file over a fake channel; its ack is held back, as if still in flight on a slow link.
+ */
+async function finishedReceiver(t: TestContext) {
   const a = await app(t);
   const { sender, key } = await host(t, a);
   class Tracked extends WebSocket {
@@ -656,11 +660,16 @@ test('a receiver with every file keeps its socket until the sender leaves, so pe
   await joined;
   await sender.next('peer-joined');
 
-  // every file is in, but the receiver's ack is still in flight on the data channel (a slow link)
   const { tx, rx, release } = heldChannelPair((data) => typeof data === 'string' && JSON.parse(data).t === 'ack');
   const bytes = new Uint8Array(100 * 1024).map((_, i) => i % 251);
   const sending = sendFiles(tx, [new File([bytes], 'a.bin')]);
+  sending.catch(() => {}); // a test that never releases the ack leaves it pending
   assert.equal((await receiveFiles(rx)).length, 1);
+  return { a, key, sender, sig, receiverWs, receiverClosed, release, sending };
+}
+
+test('a receiver with every file keeps its socket until the sender leaves, so peer-left never overtakes the ack', async (t) => {
+  const { a, key, sender, sig, receiverWs, receiverClosed, release, sending } = await finishedReceiver(t);
   holdUntilSenderLeaves(sig); // what the receiver page does once every file is in
 
   assert.equal(receiverWs.readyState, WebSocket.OPEN, 'the receiver keeps its signaling socket');
@@ -670,9 +679,23 @@ test('a receiver with every file keeps its socket until the sender leaves, so pe
   assert.ok(!sender.received.some((m) => m.type === 'peer-left'), 'the sender is not told the receiver left');
 
   release();
-  await sending; // the sender has its ack and is done: it leaves first, then the receiver closes
-  sender.ws.close();
+  await sending; // the sender has its ack, and the room is still paired: nobody has left yet
+  await flush(sender);
+  assert.equal(receiverWs.readyState, WebSocket.OPEN);
+  assert.ok(!sender.received.some((m) => m.type === 'peer-left'), 'no peer-left before the sender has its ack');
+
+  sender.ws.close(); // the sender leaves first; the receiver closes on the peer-left it gets
   await receiverClosed;
   assert.equal(a.signaling.isLive(key), false);
-  assert.ok(!sender.received.some((m) => m.type === 'peer-left'));
+});
+
+test('a finished receiver whose ack never arrives closes its socket after the grace period, so the sender hears peer-left', async (t) => {
+  const { a, key, sender, sig, receiverWs, receiverClosed } = await finishedReceiver(t);
+  holdUntilSenderLeaves(sig, 50); // the ack is never released and the sender never leaves
+
+  const left = await sender.next('peer-left'); // bounded: fails after WAIT_MS without the grace period
+  assert.equal(typeof left.expiresAt, 'number');
+  await receiverClosed;
+  assert.equal(receiverWs.readyState, WebSocket.CLOSED);
+  assert.equal(a.signaling.isLive(key), true, 'the key waits for a new receiver');
 });
