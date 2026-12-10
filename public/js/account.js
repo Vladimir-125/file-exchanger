@@ -56,6 +56,9 @@ export function init(ctx) {
     }
   });
 
+  $('show-signup').addEventListener('click', () => showForm('signup', true));
+  $('show-login').addEventListener('click', () => showForm('login', true));
+
   $('btn-logout').addEventListener('click', async () => {
     try {
       await api.logout();
@@ -85,12 +88,29 @@ export function showConfirm(token) {
   $('confirm-password').focus();
 }
 
+/** Signed out, the account page shows one form at a time: sign in (the default) or sign up. */
+function showForm(which, focus = false) {
+  const signup = which === 'signup';
+  $('login-form').hidden = signup;
+  $('signup-form').hidden = !signup;
+  setText('account-title', signup ? 'Create an account' : 'Sign in');
+  setText('account-lead', signup
+    ? 'Sign up to protect uploads with a password and see what you shared.'
+    : 'Welcome back. Sign in to protect uploads with a password and see what you shared.');
+  if (focus) $(signup ? 'signup-name' : 'login-email').focus();
+}
+
 export function show() {
   showView('account');
   const user = app.user;
   $('account-out').hidden = Boolean(user);
   $('account-in').hidden = !user;
-  if (!user) return;
+  if (!user) {
+    showForm('login');
+    return;
+  }
+  setText('account-title', 'Account');
+  setText('account-lead', '');
   setText('account-name', user.name);
   setText('account-email', `(${user.email})`);
   void loadTransfers();
