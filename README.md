@@ -36,6 +36,15 @@ npm run dev              # tsx watch, http://localhost:3000
 
 If `SMTP_URL` is not set, email is disabled and sign-up confirmation links are printed to the server console.
 
+## Install as an app
+
+The page can be installed as an app (it ships a web app manifest, icons and a service worker). Browsers only offer this over HTTPS (or on `localhost`), so set it up behind TLS, see [Running behind a reverse proxy or tunnel](#running-behind-a-reverse-proxy-or-tunnel).
+
+- **Android and desktop Chrome or Edge:** use the **Install app** button at the bottom of the page (it appears only when the browser offers installing) or the browser menu.
+- **iPhone and iPad:** Safari, Share, **Add to Home Screen**.
+
+Once installed, the app opens without a connection (sending and receiving still need one), and on Android it shows up in the share sheet: files shared to File Exchanger land in the Send list, ready to upload or send directly. Downloads and the API are never cached.
+
 ## Configuration
 
 All settings are environment variables, read from the process environment or a `.env` file (see [.env.example](.env.example)). Sizes in MB are 2^20 bytes.
