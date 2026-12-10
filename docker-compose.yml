@@ -1,7 +1,7 @@
 services:
   app:
     build: .
-    restart: unless-stopped
+    restart: always # also comes back after a reboot, once the Docker daemon starts
     environment:
       DATA_DIR: /data # beats env_file: .env.example sets a local path
       PORT: "3000" # pinned: the port mapping below targets 3000, whatever PORT says in .env
