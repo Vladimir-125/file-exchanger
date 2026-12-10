@@ -72,11 +72,18 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
   app.use(auth.confirm);
 
   // Android share target: the service worker answers this POST itself. Without one (not installed yet, or the
-  // browser skipped it) the request lands here; the shared files are dropped and the app opens.
-  app.post('/share-target', (req, res) => {
-    req.resume();
-    res.redirect(303, '/');
-  });
+  // browser skipped it) the request lands here; the shared files are dropped and the app opens. The body is
+  // never read: once the answer is out the connection is cut, so a large or endless upload costs nothing.
+  app.post(
+    '/share-target',
+    (req, res, next) => {
+      res.set('Connection', 'close');
+      res.on('finish', () => req.socket.destroy());
+      next();
+    },
+    limits.lookup,
+    (_req, res) => res.redirect(303, '/'),
+  );
 
   app.use(
     express.static(publicDir, {
