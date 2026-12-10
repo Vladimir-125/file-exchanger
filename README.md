@@ -18,13 +18,15 @@ cp .env.example .env     # optional, see Configuration
 docker compose up -d --build --wait
 ```
 
-`--wait` returns once the container reports healthy (its health check asks `/api/config`). The container restarts always: after a crash, after a Docker restart and after a reboot of the host, as long as the Docker service starts at boot (`sudo systemctl enable docker` on most Linux systems).
+`--wait` returns once the container reports healthy. The health check asks `/api/config` every 10 seconds; it only reports a status, which `--wait` and `docker ps` show. Docker does not restart a container for being unhealthy. The container restarts always when its process exits: after a crash, after a Docker restart and after a reboot of the host, as long as the Docker service starts at boot (`sudo systemctl enable docker` on most Linux systems).
 
 The app listens on http://localhost:3000 (change the host port with `APP_PORT`, not `PORT`: inside the container the app always listens on 3000). The port is published on `127.0.0.1` only, so it is not reachable from other machines; see [Running behind a reverse proxy or tunnel](#running-behind-a-reverse-proxy-or-tunnel). The database and uploaded files live in the `data` volume, mounted at `/data` in the container. There is no separate database service.
 
 For anything public, set `APP_SECRET` (`openssl rand -hex 32`) and `BASE_URL` in `.env`, see the next sections.
 
-The compose file fixes the project name to `file-exchanger`, so the volume is always `file-exchanger_data`, whatever the folder is called. To run a second copy on the same host (for testing), give it its own project name and port: `APP_PORT=3490 docker compose -p fx-test up -d --build --wait`.
+Docker Compose names the project after the folder, and the volume after the project (`<project>_data`). To fix the name, for example so that a deployment folder can be renamed, set `COMPOSE_PROJECT_NAME` in `.env` (`COMPOSE_PROJECT_NAME=file-exchanger`). Changing the project name, or moving to a folder with another name, switches to a different, empty volume: the files and accounts stay in the old one.
+
+To run a second copy on the same host (for testing), give it its own project name and port, and remove it when done: `APP_PORT=3490 docker compose -p fx-test up -d --build --wait`, then `docker compose -p fx-test down -v`.
 
 ### Updating
 

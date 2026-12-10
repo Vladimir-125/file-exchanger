@@ -1,6 +1,3 @@
-# fixed project name: keeps the volume as file-exchanger_data whatever the folder is called
-name: file-exchanger
-
 services:
   app:
     build: .
