@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
@@ -16,17 +17,21 @@ import type { TransferService } from './services/transfers.ts';
 export type Deps = { config: Config; db: Db; mailer: Mailer; now: () => number; transfers: TransferService };
 
 const publicDir = fileURLToPath(new URL('../public', import.meta.url));
+const swFile = path.join(publicDir, 'sw.js');
 // a pattern, not '/:key': nothing is decoded, so a malformed escape is a plain 404 like any other non-key path
 const KEY_PATH = /^\/[A-Za-z0-9-]{4,16}\/?$/;
 
 /**
  * Everything comes from this origin. QR codes are data: images, received direct files blob: URLs.
  * ws:/wss: are listed because not every browser lets 'self' cover a same-origin WebSocket.
+ * manifest-src and worker-src repeat default-src on purpose: the app manifest and the service worker are part of the app.
  */
 const CSP = [
   "default-src 'self'",
   "img-src 'self' data: blob:",
   "connect-src 'self' ws: wss:",
+  "manifest-src 'self'",
+  "worker-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'self'",
@@ -66,7 +71,21 @@ export function createApp(deps: Deps, limits: RateLimits = createRateLimits()): 
   });
   app.use(auth.confirm);
 
-  app.use(express.static(publicDir));
+  // Android share target: the service worker answers this POST itself. Without one (not installed yet, or the
+  // browser skipped it) the request lands here; the shared files are dropped and the app opens.
+  app.post('/share-target', (req, res) => {
+    req.resume();
+    res.redirect(303, '/');
+  });
+
+  app.use(
+    express.static(publicDir, {
+      setHeaders(res, file) {
+        // the browser must look for a new worker on every check, so a deploy reaches everyone
+        if (file === swFile) res.setHeader('Cache-Control', 'no-cache');
+      },
+    }),
+  );
   app.get(KEY_PATH, (_req, res) => {
     // root, not an absolute path: only the file name is checked for dot segments, so the app runs from any folder
     res.sendFile('index.html', { root: publicDir });
