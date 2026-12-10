@@ -21,7 +21,7 @@ const regenerate = (req: Request) =>
 const destroy = (req: Request) =>
   new Promise<void>((resolve, reject) => req.session.destroy((err) => (err ? reject(err) : resolve())));
 
-export function authRouters(deps: Deps, limits: RateLimits, indexHtml: string): { api: Router; confirm: Router } {
+export function authRouters(deps: Deps, limits: RateLimits, publicDir: string): { api: Router; confirm: Router } {
   const users = createUserService(deps);
   const json = express.json({ limit: '1mb' });
 
@@ -60,7 +60,7 @@ export function authRouters(deps: Deps, limits: RateLimits, indexHtml: string): 
   // A pattern, not '/confirm/:token': the token is never decoded here, so a malformed escape still serves the page
   // and the page itself reports the invalid link.
   confirm.get(/^\/confirm\/[^/]+\/?$/, (_req, res) => {
-    res.sendFile(indexHtml);
+    res.sendFile('index.html', { root: publicDir });
   });
   return { api, confirm };
 }
