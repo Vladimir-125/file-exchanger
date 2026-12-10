@@ -244,7 +244,8 @@ describe('account edge cases', () => {
 
   it('pages and API responses carry the security headers', async () => {
     const csp =
-      "default-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; " +
+      "default-src 'self'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; manifest-src 'self'; " +
+      "worker-src 'self'; frame-ancestors 'none'; " +
       "base-uri 'none'; form-action 'self'; object-src 'none'";
     const t = await makeTestApp();
     try {
