@@ -20,7 +20,7 @@ describe('sessions', () => {
     const proxied = { COOKIE_SECURE: 'true', TRUST_PROXY: '1', BASE_URL: 'https://files.test' };
     for (const env of [{}, proxied]) {
       await withApp({ configEnv: env }, async (t) => {
-        const headers = env === proxied ? { 'x-forwarded-proto': 'https' } : {};
+        const headers: Record<string, string> = env === proxied ? { 'x-forwarded-proto': 'https' } : {};
         const post = (url: string, body: unknown) => {
           const init = postJson(body);
           return fetch(url, { ...init, headers: { ...(init.headers as Record<string, string>), ...headers } });
