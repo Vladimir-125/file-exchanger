@@ -44,10 +44,10 @@
   },
   "type": "module",
   "overrides": {
-    "readdir-glob": {
+    "readdir-glob@3": {
       "minimatch": "^11.0.8"
     },
-    "@esbuild-kit/core-utils": {
+    "@esbuild-kit/core-utils@3.3.2": {
       "esbuild": "^0.25.0"
     }
   }
