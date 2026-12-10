@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { quietly } from '../helpers.ts';
 import { confirmLink, e2eSuite, file, open, signInApi, text, uploadFiles, visibleView, waitText, waitView } from './harness.ts';
 
 e2eSuite('account', (h) => {
@@ -89,26 +88,14 @@ e2eSuite('account', (h) => {
     assert.equal(await page.inputValue('#login-password'), '', 'the sign in form is cleared');
   });
 
-  test(
-    'a confirmation link that cannot be decoded shows the invalid-link text',
-    {
-      todo:
-        'BUG: GET /confirm/%E0%A4%A fails to decode the route param; errorMiddleware (src/errors.ts:26) logs the URIError ' +
-        'and answers 500 instead of serving the page, so account.showConfirm(null) is unreachable',
-    },
-    async () => {
-      const page = await h.newPage();
-      let status = 0;
-      // the server logs the failure: keep the output clean
-      await quietly(async () => {
-        status = (await page.goto(h.url('/confirm/%E0%A4%A')))?.status() ?? 0;
-      });
-      assert.equal(status, 200, 'the confirm page is served');
-      await page.waitForFunction(() => !document.getElementById('main')!.hasAttribute('aria-busy'));
-      await waitText(page, '#confirm-error', 'This link is invalid');
-      assert.equal(await page.isHidden('#confirm-form'), true);
-    },
-  );
+  test('a confirmation link that cannot be decoded shows the invalid-link text', async () => {
+    const page = await h.newPage();
+    const status = (await page.goto(h.url('/confirm/%E0%A4%A')))?.status() ?? 0;
+    assert.equal(status, 200, 'the confirm page is served');
+    await page.waitForFunction(() => !document.getElementById('main')!.hasAttribute('aria-busy'));
+    await waitText(page, '#confirm-error', 'This link is invalid');
+    assert.equal(await page.isHidden('#confirm-form'), true);
+  });
 
   test('my transfers lists an upload; delete removes it', async () => {
     const page = await h.newPage();

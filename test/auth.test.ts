@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { emailTokens } from '../src/db/schema.ts';
-import { cookieJar, makeTestApp, postJson, signIn, type TestApp } from './helpers.ts';
+import { cookieJar, makeTestApp, postJson, quietly, signIn, type TestApp } from './helpers.ts';
 
 const creds = { name: 'Ann', email: 'ann@example.com', password: 'correct horse' };
 
@@ -271,6 +271,27 @@ describe('account edge cases', () => {
       const me = await fetch(`${t.base}/api/me`);
       assert.equal(me.status, 200);
       assert.deepEqual(await me.json(), { user: null });
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('a malformed percent-escape serves the confirm page, 404s a key path and is a JSON 400 under /api', async () => {
+    const t = await makeTestApp();
+    try {
+      const logged = await quietly(async () => {
+        const c = await fetch(`${t.base}/confirm/%E0%A4%A`, { redirect: 'manual' });
+        assert.equal(c.status, 200);
+        assert.match(await c.text(), /<title>File Exchanger<\/title>/);
+        // like any other path that is not a key
+        const k = await fetch(`${t.base}/%E0%A4%A`, { redirect: 'manual' });
+        assert.equal(k.status, 404);
+        await k.arrayBuffer();
+        const api = await fetch(`${t.base}/api/transfers/%E0%A4%A`);
+        assert.equal(api.status, 400);
+        assert.deepEqual(await api.json(), { error: { code: 'invalid_request', message: 'Malformed URL' } });
+      });
+      assert.deepEqual(logged, [], 'nothing is logged');
     } finally {
       await t.close();
     }
