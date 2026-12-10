@@ -42,6 +42,7 @@ API errors are always JSON `{ "error": { "code", "message" } }`.
 - `test/helpers.ts` exports `makeTestApp()`: a real app on a temp data dir and random port, with injectable `now`, config env and rate limits. Use it for new tests. It also exports `completeReady()` (complete, then poll status, bounded) and `quietly()` (captures `console.error` for tests that expect a logged failure, so the output stays clean).
 - `public/js/upload.js`, `public/js/direct.js` and `public/js/fileName.js` are pure modules and are imported by the Node tests. Keep them DOM-free (no `document`, `window`, `localStorage` at import or in their logic).
 - No file under `public/` may mention other products (checked in `test/frontend.test.ts`).
+- `npm run test:e2e`: browser tests in `test/e2e/*.e2e.ts` (node:test + `playwright-core`, headless system Chrome from `CHROME_PATH`, default `/usr/bin/google-chrome`; skipped with one message when it is missing). Not part of `npm test`. `test/e2e/harness.ts` gives each file a `makeTestApp()` server with small limits and each test fresh browser contexts, and fails a test on any uncaught page error. Element ids in `public/index.html` are the contract the tests use. Wait on selectors, never on fixed sleeps. The repo must not sit under a dot-directory (e.g. `.claude/worktrees/`): `res.sendFile` then refuses `index.html` and every deep link 404s.
 
 ## Conventions
 
