@@ -42,3 +42,22 @@ test('startServer serves the API and close() frees the port', async (t) => {
     }),
   );
 });
+
+test('startServer rejects when the port is taken, and a bad config fails before touching the data dir', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fx-server-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { DATA_DIR: dir, APP_SECRET: 'ab'.repeat(32) };
+  const blocker = net.createServer();
+  await new Promise<void>((resolve) => blocker.listen(0, resolve));
+  t.after(() => blocker.close());
+  const port = String((blocker.address() as net.AddressInfo).port);
+  await assert.rejects(startServer({ ...env, PORT: port }, { log: () => {} }), { code: 'EADDRINUSE' });
+  // the failed start let go of everything: the same data dir starts fine on a free port
+  const srv = await startServer({ ...env, PORT: '0' }, { log: () => {} });
+  await srv.close();
+
+  const fresh = path.join(dir, 'fresh');
+  await assert.rejects(startServer({ PORT: '0', DATA_DIR: fresh, APP_SECRET: 'short' }, { log: () => {} }));
+  await assert.rejects(startServer({ ...env, PORT: '0', DATA_DIR: fresh, TRUST_PROXY: '1' }, { log: () => {} }), /BASE_URL/);
+  assert.equal(fs.existsSync(fresh), false);
+});
